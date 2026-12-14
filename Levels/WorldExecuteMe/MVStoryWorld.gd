@@ -378,7 +378,7 @@ func material(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	result.roughness = 0.58
 	result.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	result.cull_mode = BaseMaterial3D.CULL_DISABLED
-	result.emission_enabled = emission > 0.0
+	result.emission_enabled = true
 	result.emission = color
 	result.emission_energy_multiplier = emission * 0.65
 	materials[key] = result
@@ -4447,6 +4447,9 @@ func updateWorld(time: float, playerPosition: Vector3, _delta: float, voice: flo
 		group.visible = group.visible and group.global_position.distance_squared_to(playerPosition) < 190.0 * 190.0
 		group.set_meta("phase", clampf((time - start) / maxf(0.1, end - start), 0.0, 1.0))
 	for item: Dictionary in movingParts:
+		var group: Node3D = item["group"]
+		if not group.visible:
+			continue
 		var node: Node3D = item["node"]
 		if not node.is_visible_in_tree():
 			continue
@@ -4454,7 +4457,6 @@ func updateWorld(time: float, playerPosition: Vector3, _delta: float, voice: flo
 		node.transform = base
 		var index: int = int(item["index"])
 		var kind: String = str(item["kind"])
-		var group: Node3D = item["group"]
 		var phase: float = float(group.get_meta("phase", 0.0))
 		match kind:
 			"core": node.rotation += Vector3(time * 0.25, time * 0.36, 0.0)
@@ -4549,6 +4551,10 @@ func updateWorld(time: float, playerPosition: Vector3, _delta: float, voice: flo
 	for link: Dictionary in foundationLinks:
 		var pierNode: Node3D = link["pier"]
 		var hostGroup: Node3D = link["group"]
+		if not hostGroup.visible:
+			if pierNode.visible:
+				pierNode.visible = false
+			continue
 		var targetNode: Node3D = link["target"]
 		var showPier: bool = targetNode.is_visible_in_tree()
 		if pierNode.visible != showPier:

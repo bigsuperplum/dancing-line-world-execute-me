@@ -48,14 +48,19 @@ var floorGraphicMaterial: StandardMaterial3D
 var bootBusbarMaterial: StandardMaterial3D
 var bootBusbarView: MultiMeshInstance3D
 var bootBusbarTimes: PackedFloat64Array = []
+var bootIgnitionState: int = -999
 var chapterRailMaterial: StandardMaterial3D
 var chapterRailView: MultiMeshInstance3D
 var chapterRailTimes: PackedFloat64Array = []
 var chapterRailNarrowFlags: PackedByteArray = []
 var chapterRailBaseColors: PackedColorArray = []
+var lastRailBrightPaper: int = -1
+var railDirtyAll: bool = true
 var atmosphereMaterial: StandardMaterial3D
 var atmosphere: MultiMeshInstance3D
 var atmosphereSeeds: PackedVector4Array = []
+var atmosphereFrameSkip: int = 0
+var lastAtmoTime: float = -999.0
 var protectionGuardRailMM: MultiMeshInstance3D
 var protectionGuardRailMaterial: ShaderMaterial
 var pieceImpactRippleMM: MultiMeshInstance3D
@@ -768,14 +773,19 @@ func updateChapterEnergyRails(time: float, accentColor: Color, rhythm: Dictionar
 	var avEnergy: float = float(rhythm.get("avEnergy", 0.0))
 	var themeBg: Color = visualThemeAt(time).get("background", Color.BLACK) as Color
 	var brightPaper: bool = themeBg.get_luminance() > 0.55
+	var brightInt: int = 1 if brightPaper else 0
+	if brightInt != lastRailBrightPaper:
+		lastRailBrightPaper = brightInt
+		railDirtyAll = true
 	if chapterRailMaterial:
-		chapterRailMaterial.emission_enabled = not brightPaper
 		chapterRailMaterial.emission = accentColor.lerp(Color.WHITE, 0.35)
-		chapterRailMaterial.emission_energy_multiplier = (0.35 if brightPaper else (0.78 + beatPulse * 0.48 + halfBarPulse * 0.22))
+		chapterRailMaterial.emission_energy_multiplier = 0.0 if brightPaper else (0.78 + beatPulse * 0.48 + halfBarPulse * 0.22)
 	var crimsonAlert: Color = Color("ff243c")
 	var whiteFlash: Color = Color(1.0, 0.96, 0.92, 1.0)
 	for i: int in range(chapterRailTimes.size()):
 		var bt: float = chapterRailTimes[i]
+		if not railDirtyAll and absf(bt - time) > 12.0:
+			continue
 		var isNarrow: bool = chapterRailNarrowFlags[i] == 1
 		var baseCol: Color = crimsonAlert if isNarrow else chapterRailBaseColors[i]
 		var wave: float = 0.5 + 0.5 * sin((bt - time * 1.85) * TAU / 1.84615384)
@@ -791,6 +801,7 @@ func updateChapterEnergyRails(time: float, accentColor: Color, rhythm: Dictionar
 			var darkBase: Color = baseCol.darkened(0.42)
 			var litCol: Color = darkBase.lerp(baseCol.lightened(0.18), pulseGain).lerp(whiteFlash, leadGlow * beatPulse * 0.35)
 			mm.set_instance_color(i, litCol)
+	railDirtyAll = false
 
 func buildStopperSupportPier(chunk: int, stopperPos: Vector3, deckTop: float, backToViaduct: Vector3, sizeXZ: Vector2) -> void:
 	# Cantilevered architectural corbel tying outer corner monolith back into the viaduct + vertical pier into fog
@@ -912,6 +923,9 @@ func flushBatches() -> void:
 func updateBootPowerIgnition(time: float, accentColor: Color) -> void:
 	if bootBusbarView == null or bootBusbarView.multimesh == null or bootBusbarTimes.is_empty():
 		return
+	var targetState: int = -1 if time < 0.229 else (1 if time > 7.2 else 0)
+	if targetState != 0 and targetState == bootIgnitionState:
+		return
 	var mm: MultiMesh = bootBusbarView.multimesh
 	var unpowered: Color = Color(0.10, 0.14, 0.19, 1.0)
 	if time < 0.229:
@@ -920,6 +934,7 @@ func updateBootPowerIgnition(time: float, accentColor: Color) -> void:
 			bootBusbarMaterial.emission_energy_multiplier = 0.06
 		for i: int in range(bootBusbarTimes.size()):
 			mm.set_instance_color(i, unpowered)
+		bootIgnitionState = -1
 		return
 	var waveFrontTime: float = 0.229 + (time - 0.229) * 3.15
 	var poweredCol: Color = accentColor.lightened(0.08)
@@ -936,6 +951,7 @@ func updateBootPowerIgnition(time: float, accentColor: Color) -> void:
 			var ignite: float = smoothstep(bt - 0.14, bt + 0.05, waveFrontTime)
 			var crest: float = exp(-pow((waveFrontTime - bt) / 0.26, 2.0))
 			mm.set_instance_color(i, unpowered.lerp(poweredCol, ignite).lerp(crestCol, crest * 0.85))
+	bootIgnitionState = targetState
 
 func createAtmosphere() -> void:
 	if atmosphere != null and is_instance_valid(atmosphere):
@@ -973,14 +989,18 @@ func createAtmosphere() -> void:
 func updateAtmosphere(time: float, playerPosition: Vector3, accent: Color, ink: Color, vocalStrength: float) -> void:
 	if atmosphere == null or atmosphere.multimesh == null:
 		return
+	if OS.has_feature("web") and time > 0.01 and absf(time - lastAtmoTime) <= 0.25:
+		atmosphereFrameSkip += 1
+		if (atmosphereFrameSkip & 1) == 1:
+			return
+	lastAtmoTime = time
 	var mm: MultiMesh = atmosphere.multimesh
 	var themeBg: Color = visualThemeAt(time).get("background", Color.BLACK) as Color
 	var brightPaper: bool = themeBg.get_luminance() > 0.55
 	var moteAlpha: float = 0.22 if brightPaper else 0.40
 	if atmosphereMaterial:
-		atmosphereMaterial.emission_enabled = not brightPaper
 		atmosphereMaterial.emission = accent
-		atmosphereMaterial.emission_energy_multiplier = 0.85 + vocalStrength * 0.35
+		atmosphereMaterial.emission_energy_multiplier = 0.0 if brightPaper else (0.85 + vocalStrength * 0.35)
 	for idx: int in range(atmosphereSeeds.size()):
 		var seed: Vector4 = atmosphereSeeds[idx]
 		var orbit: float = seed.x + time * (0.045 + float(idx % 5) * 0.008)

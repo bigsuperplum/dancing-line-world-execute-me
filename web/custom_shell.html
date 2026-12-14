@@ -105,6 +105,44 @@
 	</div>
 	<script src="$GODOT_URL"></script>
 	<script>
+		(function () {
+			const desc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+			const fallbackDpr = Number(window.devicePixelRatio) || 1;
+			function readNativeDpr() {
+				if (desc && typeof desc.get === 'function') {
+					return Math.max(1, Number(desc.get.call(window)) || 1);
+				}
+				return Math.max(1, fallbackDpr);
+			}
+			const ua = navigator.userAgent || '';
+			const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+			const isSmallTouch = (navigator.maxTouchPoints || 0) > 0 && Math.min(screen.width || 9999, screen.height || 9999) <= 900;
+			const isMobile = isCoarse || isSmallTouch || /Android|iPhone|iPad|iPod|HarmonyOS|Mobile|MicroMessenger/i.test(ua);
+			const dprParam = parseFloat(new URLSearchParams(window.location.search).get('dpr') || '');
+			const hasForcedDpr = Number.isFinite(dprParam) && dprParam >= 0.5 && dprParam <= 4.0;
+			Object.defineProperty(window, 'devicePixelRatio', {
+				configurable: true,
+				get: function () {
+					const nativeDpr = readNativeDpr();
+					const cssW = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 360);
+					const cssH = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 640);
+					let effectiveDpr = nativeDpr;
+					if (hasForcedDpr) {
+						effectiveDpr = Math.min(nativeDpr, dprParam);
+					} else {
+						const maxPixels = isMobile ? 750000 : 4800000;
+						const maxDim = isMobile ? 1440 : 2880;
+						const dprByPixels = Math.sqrt(maxPixels / (cssW * cssH));
+						const dprByDim = maxDim / Math.max(cssW, cssH);
+						effectiveDpr = Math.max(0.5, Math.min(nativeDpr, dprByPixels, dprByDim));
+					}
+					window.__wemDeviceInfo = { isMobile: isMobile, nativeDpr: nativeDpr, effectiveDpr: effectiveDpr };
+					return effectiveDpr;
+				}
+			});
+			void window.devicePixelRatio;
+		}());
+
 		const GODOT_CONFIG = $GODOT_CONFIG;
 		const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
 		const engine = new Engine(GODOT_CONFIG);
@@ -153,7 +191,7 @@
 				setTimeout(function () { statusOverlay.style.display = 'none'; }, 300);
 				if (new URLSearchParams(window.location.search).get('fps') === '1') {
 					const badge = document.createElement('div');
-					badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:20;padding:4px 8px;border-radius:6px;background:rgba(8,14,24,0.72);color:#7ef6ff;font:600 12px/1.2 monospace;pointer-events:none;';
+					badge.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:20;padding:4px 10px;border-radius:999px;background:rgba(8,14,24,0.78);color:#7ef6ff;font:600 11px/1.2 monospace;white-space:nowrap;pointer-events:none;';
 					document.body.appendChild(badge);
 					const canvasEl = document.getElementById('canvas');
 					let frames = 0;
@@ -162,7 +200,8 @@
 						frames++;
 						if (now - last >= 500) {
 							const fps = Math.round((frames * 1000) / (now - last));
-							badge.textContent = fps + ' FPS | ' + canvasEl.width + 'x' + canvasEl.height;
+							const extra = window.__wemPerf ? ' | ' + window.__wemPerf : '';
+							badge.textContent = fps + ' FPS | ' + canvasEl.width + 'x' + canvasEl.height + extra;
 							frames = 0;
 							last = now;
 						}

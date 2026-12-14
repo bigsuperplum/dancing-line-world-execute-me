@@ -175,6 +175,20 @@ var c5Chunks: Array[Dictionary] = []
 var cardViews: Array[Dictionary] = []
 var dynamicRailEntries: Array[Array] = [[], [], []]
 var dynamicRailGroups: Array[MultiMeshInstance3D] = []
+var c5SettledSide: int = 0
+var cardSettledSide: int = 0
+var fadedSettledSide: int = 0
+var flipLastStage: int = -999
+var corridorTickTimes: PackedFloat32Array = PackedFloat32Array()
+var corridorMinT: float = 9999.0
+var corridorMaxT: float = -9999.0
+var corridorPrevActive: bool = true
+var mechLands: PackedFloat32Array = PackedFloat32Array()
+var mechReleases: PackedFloat32Array = PackedFloat32Array()
+var mechStates: PackedFloat32Array = PackedFloat32Array()
+var liftStarts: PackedFloat32Array = PackedFloat32Array()
+var liftLastU: PackedFloat32Array = PackedFloat32Array()
+var liftLastVis: PackedByteArray = PackedByteArray()
 var fadedPillars: Array[Dictionary] = []
 var fadedPillarShader: Shader
 var pointsDimensionStage: Node3D
@@ -416,8 +430,21 @@ func restoreAt(t: float) -> void:
 	for i: int in range(inputTimes.size()):
 		inputTimes[i] = level.turns[i] if i < endIndex else -1.0
 	motionTime = t
-	if t > 0.0001:
-		moveBridges(t)
+	flipLastStage = -999
+	c5SettledSide = 0
+	cardSettledSide = 0
+	fadedSettledSide = 0
+	corridorPrevActive = true
+	mechLands.clear()
+	mechReleases.clear()
+	mechStates.clear()
+	for lift: Dictionary in lifts:
+		lift["lastU"] = -1.0
+		lift["lastVis"] = true
+	liftStarts.clear()
+	liftLastU.clear()
+	liftLastVis.clear()
+	moveBridges(t)
 	updateFlipSlabs(t)
 	updateC5Chunks(t)
 	updateCardViews(t)
@@ -636,12 +663,25 @@ func buildCorridorCalibrationCues() -> void:
 func updateCorridorCues(time: float, beat: float) -> void:
 	if not is_instance_valid(corridorTicksMM) or corridorTicks.is_empty():
 		return
+	if corridorTickTimes.size() != corridorTicks.size():
+		corridorTickTimes.resize(corridorTicks.size())
+		corridorMinT = 9999.0
+		corridorMaxT = -9999.0
+		for ci: int in range(corridorTicks.size()):
+			var ct: float = float(corridorTicks[ci]["time"])
+			corridorTickTimes[ci] = ct
+			corridorMinT = minf(corridorMinT, ct)
+			corridorMaxT = maxf(corridorMaxT, ct)
+	var inCorridorRange: bool = time >= corridorMinT - 6.6 and time <= corridorMaxT + 6.6
+	if not inCorridorRange and not corridorPrevActive:
+		return
+	corridorPrevActive = inCorridorRange
 	var mm: MultiMesh = corridorTicksMM.multimesh
 	for idx: int in range(corridorTicks.size()):
-		var entry: Dictionary = corridorTicks[idx]
-		var tTick: float = float(entry["time"])
+		var tTick: float = corridorTickTimes[idx]
 		if absf(time - tTick) > 6.5:
 			continue
+		var entry: Dictionary = corridorTicks[idx]
 		var dt: float = time - tTick
 		var hitPulse: float = exp(-pow(dt / 0.16, 2.0))
 		var approach: float = smoothstep(-0.75, -0.02, dt) * (1.0 - smoothstep(0.02, 0.24, dt))
@@ -877,9 +917,21 @@ func barrier(t: float, side: int, length: float, depth: float, height: float, pa
 	return unit
 
 func moveBarriers(time: float) -> void:
-	for item: Dictionary in mechanisms:
-		var land: float = item["land"]
-		var leave: float = item["release"]
+	var count: int = mechanisms.size()
+	if count == 0:
+		return
+	if mechLands.size() != count:
+		mechLands.resize(count)
+		mechReleases.resize(count)
+		mechStates.resize(count)
+		for mi: int in range(count):
+			var mItem: Dictionary = mechanisms[mi]
+			mechLands[mi] = float(mItem["land"])
+			mechReleases[mi] = float(mItem["release"])
+			mechStates[mi] = float(mItem.get("lastState", -9.0))
+	for i: int in range(count):
+		var land: float = mechLands[i]
+		var leave: float = mechReleases[i]
 		var stateKey: float
 		if time <= land - 0.53:
 			stateKey = -1.0
@@ -889,8 +941,10 @@ func moveBarriers(time: float) -> void:
 			stateKey = 1.0
 		else:
 			stateKey = 3.0 + time
-		if stateKey <= 2.0 and float(item.get("lastState", -9.0)) == stateKey:
+		if stateKey <= 2.0 and mechStates[i] == stateKey:
 			continue
+		mechStates[i] = stateKey
+		var item: Dictionary = mechanisms[i]
 		item["lastState"] = stateKey
 		var unit: StaticBody3D = item["unit"]
 		var slideU: float = smoothstep(land-0.53,land,time)
@@ -951,9 +1005,28 @@ func dropPlatforms(time: float) -> void:
 	lowerPlate(slitDeck,slitShape,slitFaceStart,slitFaceEnd,69.12,-7.0*smoothstep(69.48,69.81,time))
 
 func moveBridges(time: float) -> void:
-	for lift: Dictionary in lifts:
-		var startT: float = float(lift["start"])
+	var liftCount: int = lifts.size()
+	if liftCount == 0:
+		return
+	if liftStarts.size() != liftCount:
+		liftStarts.resize(liftCount)
+		liftLastU.resize(liftCount)
+		liftLastVis.resize(liftCount)
+		for li: int in range(liftCount):
+			var lItem: Dictionary = lifts[li]
+			liftStarts[li] = float(lItem["start"])
+			liftLastU[li] = float(lItem["lastU"])
+			liftLastVis[li] = 1 if bool(lItem["lastVis"]) else 0
+	for li: int in range(liftCount):
+		var startT: float = liftStarts[li]
 		var dt: float = startT - time
+		var lastU: float = liftLastU[li]
+		var lastVis: bool = liftLastVis[li] == 1
+		if dt > 2.35 and lastU >= 0.99999 and not lastVis:
+			continue
+		if dt < -0.15 and lastU <= 0.00001 and lastVis:
+			continue
+		var lift: Dictionary = lifts[li]
 		var view: MeshInstance3D = lift["view"] as MeshInstance3D
 		var bridge: int = int(lift["bridge"])
 		var slabIndex: int = int(lift["index"])
@@ -1019,10 +1092,10 @@ func moveBridges(time: float) -> void:
 					posOffset = Vector3.UP * (-4.2 * u) + SIDE * (0.85 * sgn3 * u)
 					pitchX = deg_to_rad(-18.0) * u
 					rollZ = deg_to_rad(34.0 * sgn3) * u
-		var lastU: float = float(lift["lastU"])
-		var lastVis: bool = bool(lift["lastVis"])
 		if not timeDep and absf(u - lastU) < 0.00001 and vis == lastVis:
 			continue
+		liftLastU[li] = u
+		liftLastVis[li] = 1 if vis else 0
 		lift["lastU"] = u
 		lift["lastVis"] = vis
 		lift["offset"] = posOffset.y
@@ -1058,6 +1131,20 @@ func updateTomatoSlice(time: float) -> void:
 		level.floorSurfaces[i] = face
 
 func updateFlipSlabs(time: float) -> void:
+	if flipSlabs.is_empty():
+		return
+	var flipStage: int = -1
+	if time < 6.4:
+		flipStage = 0
+	elif time > 11.6 and time < 53.7:
+		flipStage = 1
+	elif time > 56.4 and time < 90.4:
+		flipStage = 2
+	elif time > 93.0:
+		flipStage = 3
+	if flipStage >= 0 and flipStage == flipLastStage:
+		return
+	flipLastStage = flipStage
 	for slab: Dictionary in flipSlabs:
 		var flipStart: float = float(slab["flipStart"])
 		var flipEnd: float = float(slab["flipEnd"])
@@ -1080,6 +1167,11 @@ func updateFlipSlabs(time: float) -> void:
 			view.transform = Transform3D(roadEulerBasis(pitchX, 0.0, rollZ), pivot + Vector3.UP * hop)
 
 func updateC5Chunks(time: float) -> void:
+	if c5Chunks.is_empty():
+		return
+	var sideC5: int = -1 if time < 188.0 else 0
+	if sideC5 != 0 and sideC5 == c5SettledSide:
+		return
 	for chunk: Dictionary in c5Chunks:
 		var startT: float = float(chunk["start"])
 		var endT: float = float(chunk["end"])
@@ -1105,6 +1197,7 @@ func updateC5Chunks(time: float) -> void:
 			var pitchX: float = deg_to_rad(-11.0) * aheadU + deg_to_rad(10.0) * behindD
 			var rollZ: float = deg_to_rad(14.0 * sgn) * aheadU + deg_to_rad(-6.0 * sgn) * behindD
 			view.transform = Transform3D(roadEulerBasis(pitchX, 0.0, rollZ), pivot + posOffset)
+	c5SettledSide = sideC5
 
 func buildDynamicRailMesh() -> ArrayMesh:
 	var m: Relief = Relief.new()
@@ -1307,6 +1400,11 @@ func cardFeederState(cardNum: int, cardBounds: Vector2, time: float) -> Dictiona
 	return {"visible": cardVis, "slideOffset": slideOffset, "yawJitter": yawJitter}
 
 func updateCardViews(time: float) -> void:
+	if cardViews.is_empty():
+		return
+	var sideCard: int = -1 if time < 143.5 else (1 if time > 162.5 else 0)
+	if sideCard != 0 and sideCard == cardSettledSide:
+		return
 	for entry: Dictionary in cardViews:
 		var cardNum: int = int(entry["number"])
 		var cardBounds: Vector2 = entry["bounds"] as Vector2
@@ -1326,6 +1424,7 @@ func updateCardViews(time: float) -> void:
 		view.visible = cardVis
 		view.position = basePos + SIDE * slideOffset
 		view.basis = Basis(Vector3.UP, yawJitter) if absf(yawJitter) > 0.0001 else Basis.IDENTITY
+	cardSettledSide = sideCard
 
 func syncDecks(time: float, includeAux: bool = true) -> void:
 	motionTime = time
@@ -3100,6 +3199,9 @@ func buildFadedPillars() -> void:
 func updateFadedPillars(time: float, beat: float) -> void:
 	if fadedPillars.is_empty():
 		return
+	var sideFaded: int = -1 if time < 61.0 else (1 if time > 77.5 else 0)
+	if sideFaded != 0 and sideFaded == fadedSettledSide:
+		return
 	var inWindow: bool = time >= 62.5 and time <= 76.5
 	for entry: Dictionary in fadedPillars:
 		var view: MeshInstance3D = entry["view"] as MeshInstance3D
@@ -3152,3 +3254,4 @@ func updateFadedPillars(time: float, beat: float) -> void:
 		mat.set_shader_parameter("execSurge", execSurge)
 		mat.set_shader_parameter("beatPulse", beat)
 		mat.set_shader_parameter("riseProg", riseProg)
+	fadedSettledSide = sideFaded

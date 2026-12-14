@@ -61,6 +61,7 @@ var crossBoss: MeshInstance3D
 var leftHaloMat: StandardMaterial3D
 var rightHaloMat: StandardMaterial3D
 var lastDrawTime: float = -999.0
+var lastActorSide: int = 0
 var latShift: float = 0.0
 var revealActorsResolved: bool = false
 var revealedDiamonds: Array[Dictionary] = []
@@ -836,9 +837,15 @@ func syncRevealedActors(time: float) -> void:
 			e02FunnelMesh.visible = uPad > 0.001
 
 func updateWorld(time: float, beat: float) -> void:
-	# Always sync revealed actors deterministically before visibility early-out so Demo seek restores 100%.
-	syncRevealedActors(time)
 	var isActive: bool = time >= 30.2 and time <= 42.5
+	if isActive:
+		syncRevealedActors(time)
+		lastActorSide = 0
+	else:
+		var actorSide: int = -1 if time < 30.2 else 1
+		if actorSide != lastActorSide:
+			syncRevealedActors(time)
+			lastActorSide = actorSide
 	visible = isActive
 	if not isActive:
 		return

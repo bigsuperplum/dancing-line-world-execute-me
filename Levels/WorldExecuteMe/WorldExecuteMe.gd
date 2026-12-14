@@ -240,8 +240,17 @@ var pauseToggleRow: HBoxContainer
 var pauseHintLabel: Label
 var pauseAutoCheckbox: CheckBox
 var forceWebProfile: bool = false
+var cachedIsMobileWeb: int = -1
+var webPerfTelemetryEnabled: bool = false
+var webPerfTelemetryTimer: float = 0.0
+var idleStartPageSnapped: bool = false
+var subjectNodes: Array[Node3D] = []
+var subjectStarts: PackedFloat32Array = PackedFloat32Array()
+var subjectEnds: PackedFloat32Array = PackedFloat32Array()
+var subjectCacheBuilt: bool = false
 var webAudioUnlocked: bool = false
 var webPrewarmRig: Node3D
+var webPrewarmOmniLight: OmniLight3D
 var webPrewarmFramesLeft: int = 0
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
@@ -370,6 +379,8 @@ func _ready() -> void:
 		if argument.begins_with("--capture-time="):
 			captureTime = argument.trim_prefix("--capture-time=").to_float()
 
+	if OS.has_feature("web"):
+		webPerfTelemetryEnabled = bool(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('fps') === '1'", true))
 	var nonDesktop: bool = isNonDesktopPlatform()
 	if nonDesktop:
 		portraitMode = currentViewportAspect() < 0.85
@@ -390,13 +401,13 @@ func _ready() -> void:
 	settings.load(GraphicsQuality.SETTINGS_PATH)
 	if isWebProfileActive():
 		var migratedV: int = int(settings.get_value(GraphicsQuality.SECTION, "web_perf_profile_v", 0))
-		if forceWebProfile or migratedV < 3:
+		if forceWebProfile or migratedV < 4:
 			GraphicsQuality.qualityLevel = 1
 			GraphicsQuality.antiAliasLevel = 0
 			GraphicsQuality.shadowsEnabled = true
 			GraphicsQuality.postProcessEnabled = true
 			if not forceWebProfile:
-				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 3)
+				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 4)
 				settings.set_value(GraphicsQuality.SECTION, "quality_level", GraphicsQuality.qualityLevel)
 				settings.set_value(GraphicsQuality.SECTION, "antialiasing_level", GraphicsQuality.antiAliasLevel)
 				settings.set_value(GraphicsQuality.SECTION, "shadows_enabled", GraphicsQuality.shadowsEnabled)
@@ -2072,6 +2083,17 @@ func onStartPagePostToggled(_isOn: bool) -> void:
 func isWebProfileActive() -> bool:
 	return forceWebProfile or OS.has_feature("web") or OS.get_name() == "Web"
 
+func isMobileWeb() -> bool:
+	if not isWebProfileActive():
+		return false
+	if cachedIsMobileWeb < 0:
+		if OS.has_feature("web"):
+			var jsRes: Variant = JavaScriptBridge.eval("window.__wemDeviceInfo ? !!window.__wemDeviceInfo.isMobile : (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)", true)
+			cachedIsMobileWeb = 1 if bool(jsRes) else 0
+		else:
+			cachedIsMobileWeb = 1 if portraitMode else 0
+	return cachedIsMobileWeb == 1
+
 func getQualityDisplayLabel() -> String:
 	match GraphicsQuality.qualityLevel:
 		0:
@@ -2368,6 +2390,7 @@ func applyShadowSettings() -> void:
 	applyPerformanceProfile()
 
 func applyPerformanceProfile() -> void:
+	idleStartPageSnapped = false
 	var webProfile: bool = isWebProfileActive()
 	var q: int = GraphicsQuality.qualityLevel
 	var vp: Viewport = get_viewport()
@@ -2379,23 +2402,24 @@ func applyPerformanceProfile() -> void:
 		light.light_energy = 1.05
 		light.rotation_degrees = Vector3(-50.0, -34.0, 0.0)
 	if webProfile:
+		var mobileWeb: bool = isMobileWeb()
 		if q <= 0:
-			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
 			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD)
 			if light:
 				light.shadow_enabled = false
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 				light.directional_shadow_blend_splits = false
-				light.directional_shadow_max_distance = 44.0
+				light.directional_shadow_max_distance = 32.0 if mobileWeb else 44.0
 			if environment:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 			if skyMaterial:
-				skyMaterial.set_shader_parameter("webFastSky", 1.0)
+				skyMaterial.set_shader_parameter("webFastSky", 2.0 if mobileWeb else 1.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
-				camera.far = 165.0
+				camera.far = 120.0 if mobileWeb else 165.0
 			if is_instance_valid(playerLight):
 				playerLight.visible = false
 			if mvDirection != null:
@@ -2403,68 +2427,68 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", true)
 		elif q == 1:
-			RenderingServer.directional_shadow_atlas_set_size(1024, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
+			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 				light.directional_shadow_blend_splits = false
-				light.directional_shadow_max_distance = 52.0
+				light.directional_shadow_max_distance = 34.0 if mobileWeb else 52.0
 			if environment:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 			if skyMaterial:
-				skyMaterial.set_shader_parameter("webFastSky", 1.0)
+				skyMaterial.set_shader_parameter("webFastSky", 2.0 if mobileWeb else 1.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
-				camera.far = 210.0
+				camera.far = 145.0 if mobileWeb else 210.0
 			if is_instance_valid(playerLight):
-				playerLight.visible = true
+				playerLight.visible = not mobileWeb
 			if mvDirection != null:
 				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", false)
 		elif q == 2:
-			RenderingServer.directional_shadow_atlas_set_size(2048, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+			RenderingServer.directional_shadow_atlas_set_size(1024 if mobileWeb else 2048, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
-				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if mobileWeb else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 				light.directional_shadow_blend_splits = false
-				light.directional_shadow_max_distance = 70.0
+				light.directional_shadow_max_distance = 48.0 if mobileWeb else 70.0
 			if environment:
-				environment.glow_enabled = GraphicsQuality.postProcessEnabled
+				environment.glow_enabled = GraphicsQuality.postProcessEnabled and (not mobileWeb)
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 			if skyMaterial:
-				skyMaterial.set_shader_parameter("webFastSky", 0.0)
+				skyMaterial.set_shader_parameter("webFastSky", 1.0 if mobileWeb else 0.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
-				camera.far = 260.0
+				camera.far = 180.0 if mobileWeb else 260.0
 			if is_instance_valid(playerLight):
 				playerLight.visible = true
 			if mvDirection != null:
 				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
-				mvDirection.set("webSmartPostEnabled", false)
+				mvDirection.set("webSmartPostEnabled", mobileWeb)
 				mvDirection.set("webMinimalPostEnabled", false)
 		else:
-			RenderingServer.directional_shadow_atlas_set_size(2048, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+			RenderingServer.directional_shadow_atlas_set_size(1024 if mobileWeb else 2048, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
-				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-				light.directional_shadow_blend_splits = true
-				light.directional_shadow_max_distance = 75.0
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if mobileWeb else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				light.directional_shadow_blend_splits = not mobileWeb
+				light.directional_shadow_max_distance = 56.0 if mobileWeb else 75.0
 			if environment:
 				environment.glow_enabled = GraphicsQuality.postProcessEnabled
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 			if skyMaterial:
-				skyMaterial.set_shader_parameter("webFastSky", 0.0)
+				skyMaterial.set_shader_parameter("webFastSky", 1.0 if mobileWeb else 0.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
-				camera.far = 260.0
+				camera.far = 200.0 if mobileWeb else 260.0
 			if is_instance_valid(playerLight):
 				playerLight.visible = true
 			if mvDirection != null:
@@ -6400,7 +6424,8 @@ func seatPlayerOnSlope(time: float) -> void:
 	if surf.is_empty():
 		return
 	var targetY: float = headHeight(player.global_position, surf)
-	if absf(player.global_position.y - targetY) <= 0.42:
+	var snapTol: float = 2.5 if automatic else 0.42
+	if absf(player.global_position.y - targetY) <= snapTol:
 		player.global_position.y = targetY
 		player.linear_velocity.y = 0.0
 		PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
@@ -7516,7 +7541,11 @@ func updateRoadPerformance(time: float) -> void:
 		var baseBasis: Basis = pair.get("baseBasis", Basis.IDENTITY) as Basis
 		var mode: StringName = pair.get("performMode", &"")
 		var isSeamTrim: bool = bool(pair.get("isSeamTrim", false))
+		var lastKey: int = int(pair.get("lastStaticKey", -999))
 		if not animateBlocks:
+			if lastKey == 0:
+				continue
+			pair["lastStaticKey"] = 0
 			view.visible = true
 			view.position = baseCenter
 			view.basis = baseBasis
@@ -7528,28 +7557,38 @@ func updateRoadPerformance(time: float) -> void:
 		var pStart: float = float(pair["start"])
 		var pEnd: float = float(pair["end"])
 		if mode == &"exec_island_reveal":
-			# EXECUTION x12 (147.80-158.95s): Basketball-style 1-by-1 progressive island cartridge snap-in!
-			# Each cohesive island unit (0..11) stays hidden in void until 1.56s before landing, then rises + slides +
-			# levels flat with crisp elastic lock-in a full 1.04s ahead of the player (100% blind-fair & deterministic).
 			var islandStart: float = float(pair.get("islandStart", pStart))
-			var groupIdx: int = int(pair.get("islandGroupIdx", 0))
-			var islandPivot: Vector3 = pair.get("islandPivot", baseCenter) as Vector3
 			var revealStart: float = islandStart - 1.56
 			var revealEnd: float = islandStart - 1.04
-			if not isSeamTrim:
-				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
-				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 			if time >= revealEnd:
+				if lastKey == 1:
+					continue
+				pair["lastStaticKey"] = 1
+				if not isSeamTrim:
+					view.set_instance_shader_parameter(&"u_block_erase", 0.0)
+					view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 				view.visible = true
 				view.position = baseCenter
 				view.basis = baseBasis
 				view.scale = Vector3.ONE
 			elif time <= revealStart - 0.02:
+				if lastKey == -1:
+					continue
+				pair["lastStaticKey"] = -1
+				if not isSeamTrim:
+					view.set_instance_shader_parameter(&"u_block_erase", 0.0)
+					view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 				view.visible = false
 				view.position = baseCenter + Vector3(0.0, -7.5, 0.0)
 				view.basis = baseBasis
 				view.scale = Vector3(0.38, 0.18, 0.38)
 			else:
+				pair["lastStaticKey"] = 2
+				var groupIdx: int = int(pair.get("islandGroupIdx", 0))
+				var islandPivot: Vector3 = pair.get("islandPivot", baseCenter) as Vector3
+				if not isSeamTrim:
+					view.set_instance_shader_parameter(&"u_block_erase", 0.0)
+					view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 				var uIsl: float = clampf((time - revealStart) / maxf(revealEnd - revealStart, 0.01), 0.0, 1.0)
 				var invIsl: float = 1.0 - uIsl
 				var easeOut: float = 1.0 - invIsl * invIsl * invIsl
@@ -7568,55 +7607,73 @@ func updateRoadPerformance(time: float) -> void:
 				view.basis = tiltBasis * baseBasis
 				view.scale = scaleVec
 		elif mode == &"wave_rise":
-			# T06 Ch.01B "Set up our new world" (11.20-15.22s): Two-stage Wireframe Preview (3.5..1.4s ahead at flat deckY)
-			# -> Beat-Locked Solid Compilation (1.40..0.92s ahead), 100% solid & flat >= 0.92s before player.
 			var previewStart: float = pStart - 3.50
 			var solidStart: float = pStart - 1.40
 			var solidEnd: float = pStart - 0.92
-			view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 			if time >= solidEnd:
+				if lastKey == 1:
+					continue
+				pair["lastStaticKey"] = 1
 				view.visible = true
 				view.position = baseCenter
 				view.rotation = Vector3.ZERO
 				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 			elif time >= solidStart:
+				pair["lastStaticKey"] = 2
 				var u: float = clampf((time - solidStart) / maxf(solidEnd - solidStart, 0.01), 0.0, 1.0)
 				var easeU: float = smoothstep(0.0, 1.0, u)
 				view.visible = true
 				view.position = baseCenter + Vector3(0.0, lerpf(-0.42, 0.0, easeU), 0.0)
 				view.rotation = Vector3.ZERO
 				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", (1.0 - easeU) * 0.5)
 			elif time >= previewStart:
-				view.visible = true
-				view.position = baseCenter
-				view.rotation = Vector3.ZERO
-				view.scale = Vector3.ONE
-				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
-			else:
-				view.visible = false
-				view.position = baseCenter
-				view.rotation = Vector3.ZERO
-				view.scale = Vector3.ONE
-				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
-		elif mode == &"rear_erase":
-			# Ch.05B "erase all the pointless fragments" (118.20-125.60s): rear blocks shrink, tip 28 deg, drop -5.8m + 8x8 crimson discard
-			view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
-			var eraseU: float = smoothstep(pEnd + 0.12, pEnd + 1.05, time)
-			if eraseU <= 0.0001:
+				if lastKey == 3:
+					continue
+				pair["lastStaticKey"] = 3
 				view.visible = true
 				view.position = baseCenter
 				view.rotation = Vector3.ZERO
 				view.scale = Vector3.ONE
 				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
+				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
+			else:
+				if lastKey == -1:
+					continue
+				pair["lastStaticKey"] = -1
+				view.visible = false
+				view.position = baseCenter
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
+				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
+		elif mode == &"rear_erase":
+			var eraseU: float = smoothstep(pEnd + 0.12, pEnd + 1.05, time)
+			if eraseU <= 0.0001:
+				if lastKey == -1:
+					continue
+				pair["lastStaticKey"] = -1
+				view.visible = true
+				view.position = baseCenter
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 			elif eraseU >= 0.99:
+				if lastKey == 1:
+					continue
+				pair["lastStaticKey"] = 1
 				view.visible = false
 				view.position = baseCenter + Vector3(0.0, -5.8, 0.0)
 				view.rotation = Vector3.ZERO
 				view.scale = Vector3.ONE * 0.15
+				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 				view.set_instance_shader_parameter(&"u_block_erase", 1.0)
 			else:
+				pair["lastStaticKey"] = 2
 				var alongX: bool = bool(pair.get("alongX", true))
 				var tiltSign: float = 1.0 if float(pair.get("blockHash", 0.5)) >= 0.5 else -1.0
 				var tiltRad: float = deg_to_rad(28.0) * eraseU * tiltSign
@@ -7624,31 +7681,50 @@ func updateRoadPerformance(time: float) -> void:
 				view.position = baseCenter + Vector3(0.0, -5.8 * eraseU * eraseU, 0.0)
 				view.rotation = Vector3(tiltRad, 0.0, 0.0) if alongX else Vector3(0.0, 0.0, tiltRad)
 				view.scale = Vector3.ONE * lerpf(1.0, 0.15, eraseU)
+				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 				view.set_instance_shader_parameter(&"u_block_erase", eraseU)
 		elif mode == &"void_reveal":
-			# T06 Ch.07A Pure White Void materialization (162.72-175.82s): Two-stage Wireframe Preview -> Solid Lock >= 0.92s ahead
 			var vPreviewStart: float = pStart - 3.50
 			var vSolidStart: float = pStart - 1.40
 			var vSolidEnd: float = pStart - 0.92
-			view.set_instance_shader_parameter(&"u_block_erase", 0.0)
-			view.rotation = Vector3.ZERO
-			view.scale = Vector3.ONE
 			if time >= vSolidEnd:
+				if lastKey == 1:
+					continue
+				pair["lastStaticKey"] = 1
 				view.visible = true
 				view.position = baseCenter
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", 0.0)
 			elif time >= vSolidStart:
+				pair["lastStaticKey"] = 2
 				var uVoid: float = smoothstep(vSolidStart, vSolidEnd, time)
 				view.visible = true
 				view.position = baseCenter + Vector3(0.0, (1.0 - uVoid) * 0.36, 0.0)
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", (1.0 - uVoid) * 0.5)
 			elif time >= vPreviewStart:
+				if lastKey == 3:
+					continue
+				pair["lastStaticKey"] = 3
 				view.visible = true
 				view.position = baseCenter
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
 			else:
+				if lastKey == -1:
+					continue
+				pair["lastStaticKey"] = -1
 				view.visible = false
 				view.position = baseCenter
+				view.rotation = Vector3.ZERO
+				view.scale = Vector3.ONE
+				view.set_instance_shader_parameter(&"u_block_erase", 0.0)
 				view.set_instance_shader_parameter(&"u_wire_preview", 1.0)
 
 func updateVoidTileMaterialization(time: float) -> void:
@@ -7983,15 +8059,25 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 	var genderPullDamp: float = smoothstep(88.00, 88.60, songTime) * (1.0 - smoothstep(93.60, 95.20, songTime))
 	var subjectPullScale: float = (1.0 - maxf(curatedWeight, lowCorridor)) * (1.0 - openingWeight) * (1.0 - 0.92 * genderPullDamp) * lerpf(1.0, 0.52, pw)
 	if subjectPullScale > 0.01:
+		if not subjectCacheBuilt and is_instance_valid(mvDetails) and is_instance_valid(mvStory):
+			subjectNodes.clear()
+			subjectStarts.clear()
+			subjectEnds.clear()
+			for subjectGroups: Array[Node3D] in [mvDetails.groups, mvStory.groups]:
+				for group: Node3D in subjectGroups:
+					var cue: Dictionary = group.get_meta("cue")
+					subjectNodes.append(group)
+					subjectStarts.append(float(cue["start"]))
+					subjectEnds.append(float(cue["end"]))
+			subjectCacheBuilt = true
 		var subjectOffsetSum: Vector3 = Vector3.ZERO
 		var subjectWeight: float = 0.0
-		var subjects: Array[Node3D] = []
-		subjects.append_array(mvDetails.groups)
-		subjects.append_array(mvStory.groups)
-		for group: Node3D in subjects:
-			var cue: Dictionary = group.get_meta("cue")
-			var start: float = float(cue["start"])
-			var end: float = float(cue["end"])
+		for sIdx: int in range(subjectNodes.size()):
+			var start: float = subjectStarts[sIdx]
+			var end: float = subjectEnds[sIdx]
+			if songTime <= start - 0.4 or songTime >= end + 0.4:
+				continue
+			var group: Node3D = subjectNodes[sIdx]
 			var weight: float = smoothstep(start - 0.4, start + 0.2, songTime) * (1.0 - smoothstep(end - 0.2, end + 0.4, songTime))
 			if weight > 0.0:
 				var subject: Vector3 = group.global_position + Vector3.UP * 2.6
@@ -8124,6 +8210,7 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 	applyStageAtmosphere(songTime, smoothFast, voice, rhythm)
 
 func snapCameraAndLookTo(time: float) -> void:
+	idleStartPageSnapped = false
 	setFinishBlackout(false)
 	songTime = time
 	var prevPos: Vector3 = player.global_position
@@ -8200,32 +8287,89 @@ func startWebShaderPrewarm() -> void:
 		return
 	finishWebShaderPrewarm()
 	var seenShaders: Dictionary = {}
-	var meshMats: Array[ShaderMaterial] = []
-	var mmMats: Array[ShaderMaterial] = []
+	var seenStd: Dictionary = {}
+	var meshEntries: Array[Dictionary] = []
+	var mmEntries: Array[Dictionary] = []
+	var prewarmedMeshShadow: bool = false
+	var prewarmedMMShadow: bool = false
 	var stack: Array[Node] = [self]
+	var lightNode: DirectionalLight3D = get_node_or_null("BasicOBJ_Group/DirectionalLight3D") as DirectionalLight3D
+	var shadowsActive: bool = is_instance_valid(lightNode) and lightNode.shadow_enabled
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		if n is GeometryInstance3D:
 			var g: GeometryInstance3D = n as GeometryInstance3D
-			var mat: Material = g.material_override
-			if mat == null and n is MeshInstance3D:
+			var castsShadow: bool = shadowsActive and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var isMM: bool = n is MultiMeshInstance3D
+			var mats: Array[Material] = []
+			if g.material_override != null:
+				mats.append(g.material_override)
+			elif n is MeshInstance3D:
 				var mi: MeshInstance3D = n as MeshInstance3D
-				if mi.mesh != null and mi.mesh.get_surface_count() > 0:
-					mat = mi.get_active_material(0)
-			if mat is ShaderMaterial:
-				var sm: ShaderMaterial = mat as ShaderMaterial
-				if sm.shader != null:
-					var isMM: bool = n is MultiMeshInstance3D
-					var key: String = "%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0]
-					if not seenShaders.has(key):
-						seenShaders[key] = true
+				if mi.mesh != null:
+					for sIdx: int in range(mi.mesh.get_surface_count()):
+						var sMat: Material = mi.get_active_material(sIdx)
+						if sMat != null:
+							mats.append(sMat)
+			elif isMM:
+				var mmiNode: MultiMeshInstance3D = n as MultiMeshInstance3D
+				if mmiNode.multimesh != null and mmiNode.multimesh.mesh != null:
+					for sIdx: int in range(mmiNode.multimesh.mesh.get_surface_count()):
+						var sMat: Material = mmiNode.multimesh.mesh.surface_get_material(sIdx)
+						if sMat != null:
+							mats.append(sMat)
+			for mat: Material in mats:
+				if mat is ShaderMaterial:
+					var sm: ShaderMaterial = mat as ShaderMaterial
+					if sm.shader != null:
+						var key: String = "%d_%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0, 1 if castsShadow else 0]
+						if not seenShaders.has(key):
+							seenShaders[key] = true
+							var entry: Dictionary = {"mat": sm, "shadow": castsShadow}
+							if isMM:
+								mmEntries.append(entry)
+							else:
+								meshEntries.append(entry)
+				elif mat is StandardMaterial3D:
+					var sm3: StandardMaterial3D = mat as StandardMaterial3D
+					var stdKey: String = "%d_%d_%d_%d_%d_%d_%d" % [
+						int(sm3.shading_mode),
+						int(sm3.transparency),
+						1 if sm3.emission_enabled else 0,
+						1 if sm3.vertex_color_use_as_albedo else 0,
+						1 if sm3.no_depth_test else 0,
+						1 if sm3.albedo_texture != null else 0,
+						1 if isMM else 0,
+					]
+					if not seenStd.has(stdKey):
+						seenStd[stdKey] = true
+						var wantShadow: bool = false
+						if castsShadow and sm3.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
+							if isMM and not prewarmedMMShadow:
+								prewarmedMMShadow = true
+								wantShadow = true
+							elif not isMM and not prewarmedMeshShadow:
+								prewarmedMeshShadow = true
+								wantShadow = true
+						var stdEntry: Dictionary = {"mat": sm3, "shadow": wantShadow}
 						if isMM:
-							mmMats.append(sm)
+							mmEntries.append(stdEntry)
 						else:
-							meshMats.append(sm)
+							meshEntries.append(stdEntry)
 		for ch: Node in n.get_children():
 			stack.append(ch)
-	if not meshMats.is_empty() or not mmMats.is_empty():
+	for fadeShade: int in [int(BaseMaterial3D.SHADING_MODE_PER_PIXEL), int(BaseMaterial3D.SHADING_MODE_UNSHADED)]:
+		var fKey: String = "%d_%d_1_0_0_0_0" % [fadeShade, int(BaseMaterial3D.TRANSPARENCY_ALPHA)]
+		if not seenStd.has(fKey):
+			seenStd[fKey] = true
+			var synth: StandardMaterial3D = StandardMaterial3D.new()
+			synth.shading_mode = fadeShade as BaseMaterial3D.ShadingMode
+			synth.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			synth.cull_mode = BaseMaterial3D.CULL_DISABLED
+			synth.emission_enabled = true
+			synth.albedo_color = Color(1.0, 1.0, 1.0, 0.5)
+			meshEntries.append({"mat": synth, "shadow": false})
+	if not meshEntries.is_empty() or not mmEntries.is_empty():
 		var st: SurfaceTool = SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		st.set_normal(Vector3.UP)
@@ -8240,15 +8384,26 @@ func startWebShaderPrewarm() -> void:
 		webPrewarmRig.name = "WebShaderPrewarmRig"
 		webPrewarmRig.position = Vector3(0.0, 0.0, -3.5)
 		camera.add_child(webPrewarmRig)
-		for i: int in range(meshMats.size()):
+		if is_instance_valid(playerLight) and playerLight.visible:
+			webPrewarmOmniLight = OmniLight3D.new()
+			webPrewarmOmniLight.name = "WebPrewarmOmniLight"
+			webPrewarmOmniLight.omni_range = 8.0
+			webPrewarmOmniLight.light_energy = 0.001
+			webPrewarmOmniLight.shadow_enabled = false
+			webPrewarmRig.add_child(webPrewarmOmniLight)
+		else:
+			webPrewarmOmniLight = null
+		for i: int in range(meshEntries.size()):
+			var entry: Dictionary = meshEntries[i]
 			var q: MeshInstance3D = MeshInstance3D.new()
 			q.mesh = tinyMesh
-			q.material_override = meshMats[i]
-			q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			q.material_override = entry["mat"] as Material
+			q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(entry["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			q.extra_cull_margin = 100.0
-			q.position = Vector3(float(i % 8) * 0.001, float(i / 8) * 0.001, 0.0)
+			q.position = Vector3(float(i % 12) * 0.001, float(i / 12) * 0.001, 0.0)
 			webPrewarmRig.add_child(q)
-		for j: int in range(mmMats.size()):
+		for j: int in range(mmEntries.size()):
+			var mmEntry: Dictionary = mmEntries[j]
 			var mm: MultiMesh = MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.use_colors = true
@@ -8260,10 +8415,10 @@ func startWebShaderPrewarm() -> void:
 			mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
 			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
 			mmi.multimesh = mm
-			mmi.material_override = mmMats[j]
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.material_override = mmEntry["mat"] as Material
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(mmEntry["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			mmi.extra_cull_margin = 100.0
-			mmi.position = Vector3(float(j % 8) * 0.001, -0.01 - float(j / 8) * 0.001, 0.0)
+			mmi.position = Vector3(float(j % 12) * 0.001, -0.01 - float(j / 12) * 0.001, 0.0)
 			webPrewarmRig.add_child(mmi)
 	if is_instance_valid(mvDirection):
 		mvDirection.set("forcePrewarmPost", true)
@@ -8271,10 +8426,11 @@ func startWebShaderPrewarm() -> void:
 			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
 		else:
 			mvDirection.call("updateWorld", songTime, 0.0)
-	webPrewarmFramesLeft = 2
+	webPrewarmFramesLeft = 3 if is_instance_valid(webPrewarmOmniLight) else 2
 
 func finishWebShaderPrewarm() -> void:
 	webPrewarmFramesLeft = 0
+	webPrewarmOmniLight = null
 	if is_instance_valid(webPrewarmRig):
 		webPrewarmRig.queue_free()
 		webPrewarmRig = null
@@ -8285,6 +8441,7 @@ func finishWebShaderPrewarm() -> void:
 func requestStart(auto: bool = false) -> void:
 	if counting or running or turns.is_empty():
 		return
+	idleStartPageSnapped = false
 	unlockWebAudioOnGesture()
 	uiTransitionGeneration += 1
 	dismissStartPageAnimated()
@@ -8300,6 +8457,7 @@ func requestStart(auto: bool = false) -> void:
 		hud.modal.hide()
 
 func begin() -> void:
+	idleStartPageSnapped = false
 	usedAutoComplete = usedAutoComplete or automatic
 	runGeneration += 1
 	counting = false
@@ -8527,6 +8685,7 @@ func seekTo(time: float, clearExistingTail: bool = true) -> void:
 func onRevive() -> void:
 	if suppressReviveCallback:
 		return
+	idleStartPageSnapped = false
 	usedCheckpoint = true
 	runGeneration += 1
 	uiTransitionGeneration += 1
@@ -8683,12 +8842,28 @@ func onTurn() -> void:
 	nextTurn += 1
 	hud.timingLabel.text = ""
 
+func updateWebPerfTelemetry(delta: float) -> void:
+	if not webPerfTelemetryEnabled or not OS.has_feature("web"):
+		return
+	webPerfTelemetryTimer += delta
+	if webPerfTelemetryTimer < 0.5:
+		return
+	webPerfTelemetryTimer = 0.0
+	var procMs: float = Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+	var physMs: float = Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
+	var dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.0f q:%d" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel]
+	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
+
 func _process(delta: float) -> void:
 	if webPrewarmFramesLeft > 0:
 		webPrewarmFramesLeft -= 1
+		if webPrewarmFramesLeft == 1 and is_instance_valid(webPrewarmOmniLight):
+			webPrewarmOmniLight.visible = false
 		if webPrewarmFramesLeft <= 0:
 			finishWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
+	updateWebPerfTelemetry(delta)
 	if paused:
 		return
 	if counting:
@@ -8762,6 +8937,8 @@ func _process(delta: float) -> void:
 				preAudioSongTime += delta * safePitchNow
 				maybeStartDelayedAudio(safePitchNow)
 			songTime = getSongTime()
+			if is_instance_valid(mvGameplay):
+				mvGameplay.moveBridges(songTime)
 			if automatic:
 				while nextTurn < turns.size() and songTime >= turns[nextTurn]:
 					performTurn(true)
@@ -8797,6 +8974,11 @@ func _process(delta: float) -> void:
 					onDemoReachedEnd()
 				else:
 					complete()
+
+	if not running and not counting and not demoModeActive and not endingSequenceActive and not awaitingReviveStart and not isChartStudioOpen() and isStartPageVisible() and webPrewarmFramesLeft <= 0 and songTime <= 0.0001:
+		if idleStartPageSnapped:
+			return
+		idleStartPageSnapped = true
 
 	var progress: float = clampf(songTime / duration, 0.0, 1.0)
 	var chapter: int = stageAt(songTime)
@@ -9144,6 +9326,7 @@ func setFinishBlackout(active: bool) -> void:
 	finishBlackoutLayer.visible = true
 
 func resetLevelInPlace(auto: bool = false) -> void:
+	idleStartPageSnapped = false
 	usedAutoComplete = false
 	usedContinue = false
 	usedCheckpoint = false
@@ -9586,6 +9769,7 @@ func isChartStudioOpen() -> bool:
 	return is_instance_valid(chartStudio) and chartStudio.has_method("isStudioOpen") and bool(chartStudio.call("isStudioOpen"))
 
 func onStartPageStudioPressed() -> void:
+	idleStartPageSnapped = false
 	var studio: CanvasLayer = ensureChartStudio()
 	if not is_instance_valid(studio):
 		return
@@ -9804,6 +9988,7 @@ func isDemoModeActive() -> bool:
 	return demoModeActive
 
 func onStartPageDemoPressed() -> void:
+	idleStartPageSnapped = false
 	enterDemoMode(0.0)
 
 func enterDemoMode(startSec: float = 0.0) -> void:

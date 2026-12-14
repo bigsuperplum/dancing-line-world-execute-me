@@ -93,7 +93,8 @@ void sky() {
 
 	// Far silhouettes follow world azimuth. Integer repeats meet at the panorama seam.
 	if (dark * (1.0 - night) * (1.0 - depWin) > 0.01) {
-		for (int i=0; i<2; i++) {
+		int maxSkylineLayers = webFastSky > 1.5 ? 1 : 2;
+		for (int i=0; i<maxSkylineLayers; i++) {
 			float layer = float(i);
 			float count = mix(148.0,84.0,layer);
 			float x = az * count + scroll * (1.8 + layer * 2.2);
@@ -182,7 +183,7 @@ void sky() {
 		float twinkle = 0.58 + 0.42 * sin(id * 130.0 + t * (1.0 + id));
 		float radius = length(local);
 		float dotStar = band(radius,0.082) + 0.08 * band(radius,0.24);
-		float glint = (band(local.x,0.02)*band(local.y,0.19) + band(local.y,0.02)*band(local.x,0.15)) * step(0.982,id);
+		float glint = webFastSky > 1.5 ? 0.0 : ((band(local.x,0.02)*band(local.y,0.19) + band(local.y,0.02)*band(local.x,0.15)) * step(0.982,id));
 		vec3 starHot = mix(vec3(1.0,0.75,0.36),vec3(0.42,0.84,1.0),coldSolitude);
 		base += mix(spark,starHot,step(0.94,id)) * (dotStar + 0.36*glint) * step(0.935-night*0.13,id) * dark * (0.22 + night * 0.86) * twinkle;
 	}

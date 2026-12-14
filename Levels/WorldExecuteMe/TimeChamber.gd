@@ -43,6 +43,7 @@ var crown: Node3D
 var ringLight: Node3D
 var chambers: Array[Dictionary] = []
 var crossBenches: Array[Dictionary] = []
+var prevUpdateTime: float = -999.0
 var chairs: Array[Dictionary] = []
 var traces: Array[Node3D] = []
 var panels: Array[Dictionary] = []
@@ -1841,7 +1842,7 @@ func updateWorld(time: float) -> void:
 		current(time)
 	if time >= 49.90 and time < 58.52:
 		dials(time)
-	elif not flipParapets.is_empty():
+	elif not flipParapets.is_empty() and (prevUpdateTime < -99.0 or (prevUpdateTime >= 49.90 and prevUpdateTime < 58.52) or absf(time - prevUpdateTime) > 0.5):
 		updateFlipParapets(time)
 	if time >= 52.20 and time < 61.60 or time >= 103.2 and time < 112.92:
 		updateUnion(time)
@@ -1857,3 +1858,4 @@ func updateWorld(time: float) -> void:
 		arguments(time)
 	if time >= 130.4 and time < 150.5:
 		collapse(time)
+	prevUpdateTime = time

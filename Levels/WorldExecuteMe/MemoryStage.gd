@@ -143,6 +143,8 @@ var lastReflectTime: float = -1.0
 var spineNormal: Vector3
 var spineOffset: Vector3
 var memoryEnds: Array[Dictionary] = []
+var prevUpdateTime: float = -999.0
+var heartCleared: bool = false
 var capHolder: Node3D
 var fixedCase: Node3D
 var returnLamps: Array[Dictionary] = []
@@ -1295,6 +1297,8 @@ func updateImprint(time: float) -> void:
 
 func updateHeart(time: float) -> void:
 	if not ruledSheet.visible:
+		if heartCleared:
+			return
 		lastReflectTime = -1.0
 		reflectedPositions.clear()
 		if freedomDoorRoot != null:
@@ -1303,7 +1307,9 @@ func updateHeart(time: float) -> void:
 			glassShatterMM.visible = false
 		if is_instance_valid(clampShatterMM):
 			clampShatterMM.visible = false
+		heartCleared = true
 		return
+	heartCleared = false
 	updateImprint(time)
 
 	var b0: float = loveTimes[0]
@@ -1670,6 +1676,7 @@ func updateLastWalk(time: float) -> void:
 			lastRing[i].visible = click>=0.0 and time>=click and time<click+0.71-i*0.036
 
 func updateWorld(time: float) -> void:
+	var initOrJump: bool = prevUpdateTime < -99.0 or absf(time - prevUpdateTime) > 0.5
 	for cut: Dictionary in cuts:
 		var g: Node3D = cut["section"]
 		g.visible = time > cut["start"] and time < cut["end"]
@@ -1681,7 +1688,9 @@ func updateWorld(time: float) -> void:
 			var shrink: float = smoothstep(onset, onset + 0.58, time)
 			image.scale = Vector3.ONE * maxf(0.001, 1.0 - shrink)
 			image.visible = shrink < 1.0
-	updateEcho(time)
+	var inEcho: bool = (time >= 103.4 and time <= 113.1) or (time >= 169.6 and time <= 173.4) or (time >= 187.0 and time <= 191.2)
+	if inEcho or echo.visible or initOrJump:
+		updateEcho(time)
 	if not pulses.is_empty() and time > 99.8 and time < 112.1:
 		for i: int in range(pulses.size()):
 			var hitSurge: float = exp(-pow((time - signalTimes[i]) / 0.14, 2.0)) * 0.72
@@ -1694,8 +1703,16 @@ func updateWorld(time: float) -> void:
 			presses[i].position.y = lift * (1.28 - 1.12 * smoothstep(6.0, 12.0, float(i)))
 			var stop: float = 157.27 + 0.096*i
 			presses[i].position.y -= 2.55*smoothstep(stop,stop+0.35,time)
-	updateTraces(time)
+	var inTracesNow: bool = (time >= 108.5 and time <= 114.5) or (time >= 187.2 and time <= 189.8)
+	var inTracesPrev: bool = (prevUpdateTime >= 108.5 and prevUpdateTime <= 114.5) or (prevUpdateTime >= 187.2 and prevUpdateTime <= 189.8)
+	if inTracesNow or inTracesPrev or initOrJump:
+		updateTraces(time)
 	updateCounter(time)
-	updateRecovery(time)
+	var inRecoveryNow: bool = time >= 159.0 and time <= 178.6
+	var inRecoveryPrev: bool = prevUpdateTime >= 159.0 and prevUpdateTime <= 178.6
+	if inRecoveryNow or inRecoveryPrev or initOrJump:
+		updateRecovery(time)
 	updateHeart(time)
-	updateLastWalk(time)
+	if time >= 189.0 or prevUpdateTime >= 189.0 or initOrJump:
+		updateLastWalk(time)
+	prevUpdateTime = time

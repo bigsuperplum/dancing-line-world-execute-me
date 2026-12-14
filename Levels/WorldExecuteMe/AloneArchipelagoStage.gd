@@ -44,6 +44,7 @@ var scrollRollMesh: ArrayMesh
 var scrollRollShader: Shader
 var doorOriginWorld: Vector3 = Vector3.ZERO
 var lastTime: float = -1.0
+var lastInactiveSide: int = 0
 var clippedCurveReports: Array[String] = []
 var flatHeartOutlines: Array[Dictionary] = []
 var boundPropsCached: bool = false
@@ -1926,8 +1927,12 @@ func updateWorld(time: float, beat: float) -> void:
 	if visible != activeWindow:
 		visible = activeWindow
 	if not activeWindow:
-		syncScrollBoundProps(time, -9999.0 if time < 171.5 else 9999.0)
+		var side: int = -1 if time < 171.5 else 1
+		if side != lastInactiveSide:
+			syncScrollBoundProps(time, -9999.0 if side < 0 else 9999.0)
+			lastInactiveSide = side
 		return
+	lastInactiveSide = 0
 
 	var loveFlash: float = clampf(
 		maxf(

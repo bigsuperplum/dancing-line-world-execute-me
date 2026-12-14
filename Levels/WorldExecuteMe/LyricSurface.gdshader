@@ -423,7 +423,9 @@ void fragment() {
 		base = vec3(0.64, 0.79, 0.85);
 		pen = vec3(0.028, 0.16, 0.35);
 		light = vec3(0.025, 0.39, 0.62);
-		ink = grid(p, 1.0, 0.014, aa) * 0.18 + grid(p, 5.0, 0.019, aa) * 0.23;
+		if (t < 37.46) {
+			ink = grid(p, 1.0, 0.014, aa) * 0.18 + grid(p, 5.0, 0.019, aa) * 0.23;
+		}
 		// #8 (29.45-33.48s): Calm minimalist architectural drafting canvas for Database flying 3D points & 0D->3D Dimension
 		if (t < 33.48) {
 			float entryCalm = smoothstep(29.40, 29.88, t);
@@ -470,23 +472,26 @@ void fragment() {
 			pen = mix(pen, vec3(0.23, 0.78, 0.75), waterMix);
 			glossy = mix(glossy, 0.70, waterMix);
 			// Flat E02 takeoff deck (37.18-38.92s) keeps subtle UV water-ripple shimmer while VERTEX stays flat
+			float wPhase = t * 7.4 - wTime * 5.6;
+			float wSin = sin(wPhase);
+			float wCos = cos(wPhase);
 			vec2 pWater = p;
 			if (t < 38.95) {
 				float flatMask = smoothstep(37.22, 37.55, t) * (1.0 - smoothstep(38.65, 38.95, t));
-				pWater.x += 0.30 * sin(t * 7.4 - wTime * 5.6) * flatMask;
+				pWater.x += 0.30 * wSin * flatMask;
 			}
 			float wGrid = grid(pWater, 1.0, 0.012, aa) * 0.075 + grid(pWater, 5.0, 0.026, aa) * 0.085;
 			ink = mix(ink, wGrid, waterMix);
 
-			float wPol = 0.5 + 0.5 * sin(t * 7.4 - wTime * 5.6 + (x >= 0.0 ? 0.0 : PI));
+			float wPol = 0.5 + 0.5 * (x >= 0.0 ? wSin : -wSin);
 			vec3 sineLight = mix(vec3(1.0, 0.54, 0.08), vec3(0.04, 0.92, 1.0), wPol);
 			vec3 limRed = mix(vec3(1.0, 0.05, 0.09), vec3(1.0, 0.72, 0.76), limImpact * 0.55);
 			vec3 waterLight = mix(sineLight, limRed, limSnap * limZone);
 			light = mix(light, waterLight, waterMix);
 
 			// Clean single liquid sine filament + subtle harmonic whisper matching from AC's acTrace seamlessly
-			float mainWave = stroke(x - sin(t * 7.4 - wTime * 5.6) * 1.35, 0.065, aa);
-			float echoWave = stroke(x - sin(t * 7.4 - wTime * 5.6 + 1.57) * 1.48, 0.022, aa) * 0.22 * (1.0 - smoothstep(43.95, 44.50, t));
+			float mainWave = stroke(x - wSin * 1.35, 0.065, aa);
+			float echoWave = stroke(x - wCos * 1.48, 0.022, aa) * 0.22 * (1.0 - smoothstep(43.95, 44.50, t));
 			float waveTrace = clamp(mainWave + echoWave, 0.0, 1.0);
 
 			// Explosive 180ms inward crimson laser slam (43.48-43.66s) + tight rail rim lock pulse (zero full-floor washout!)
@@ -1153,12 +1158,14 @@ void fragment() {
 			dcWingFlash = dcActW * gauss(t - dcFrontW, 0.10) * (1.0 - smoothstep(48.50, 48.85, t));
 			dcWingCore = dcActW * gauss(t - dcFrontW, 0.028) * (1.0 - smoothstep(48.50, 48.85, t));
 			acWingEnv = smoothstep(44.52, 44.95, t) * (1.0 - smoothstep(48.45, 48.85, t)) * (1.0 - dcMixW);
-			float acWaveW = sin(t * 7.4 - acTimeW * 5.6);
+			float acPhaseW = t * 7.4 - acTimeW * 5.6;
+			float acWaveW = sin(acPhaseW);
+			float acEchoWaveW = sin(acPhaseW + 0.85);
 			pWing.x += 1.25 * acWaveW * acWingEnv;
 			float outerEcho1 = stroke(d - (1.32 + 0.52 * acWaveW * acWingEnv), 0.026, aa);
-			float outerEcho2 = stroke(d - (2.85 + 0.74 * sin(t * 7.4 - acTimeW * 5.6 + 0.85) * acWingEnv), 0.020, aa) * 0.65;
+			float outerEcho2 = stroke(d - (2.85 + 0.74 * acEchoWaveW * acWingEnv), 0.020, aa) * 0.65;
 			acWingRipple = clamp(outerEcho1 * 0.34 + outerEcho2 * 0.24, 0.0, 0.55) * acWingEnv;
-			float polW = 0.5 + 0.5 * sin(t * 7.4 - acTimeW * 5.6 + (x >= 0.0 ? 0.0 : PI));
+			float polW = 0.5 + 0.5 * (x >= 0.0 ? acWaveW : -acWaveW);
 			acWingCol = mix(vec3(1.0, 0.58, 0.14), vec3(0.06, 0.92, 1.0), polW);
 		}
 		ink = (0.06 * grid(pWing, 1.0, 0.015, aa) + 0.10 * grid(pWing, 5.0, 0.021, aa) + screenTicks * 0.38) * (1.0 - smoothstep(48.45, 49.25, t));
