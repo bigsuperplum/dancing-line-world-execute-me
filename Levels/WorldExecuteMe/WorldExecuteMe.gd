@@ -387,13 +387,13 @@ func _ready() -> void:
 	settings.load(GraphicsQuality.SETTINGS_PATH)
 	if isWebProfileActive():
 		var migratedV: int = int(settings.get_value(GraphicsQuality.SECTION, "web_perf_profile_v", 0))
-		if forceWebProfile or migratedV < 2:
+		if forceWebProfile or migratedV < 3:
 			GraphicsQuality.qualityLevel = 1
 			GraphicsQuality.antiAliasLevel = 0
 			GraphicsQuality.shadowsEnabled = true
 			GraphicsQuality.postProcessEnabled = true
 			if not forceWebProfile:
-				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 2)
+				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 3)
 				settings.set_value(GraphicsQuality.SECTION, "quality_level", GraphicsQuality.qualityLevel)
 				settings.set_value(GraphicsQuality.SECTION, "antialiasing_level", GraphicsQuality.antiAliasLevel)
 				settings.set_value(GraphicsQuality.SECTION, "shadows_enabled", GraphicsQuality.shadowsEnabled)
@@ -1317,6 +1317,8 @@ func onRootViewportSizeChanged() -> void:
 	isApplyingWindowMode = true
 	applyViewportOrientationLayout(usePortraitUI)
 	syncPortraitControls()
+	if isWebProfileActive() and environment != null:
+		applyPerformanceProfile()
 	if environment != null and mvStory != null and not running:
 		snapCameraAndLookTo(songTime)
 	isApplyingWindowMode = false
@@ -2076,10 +2078,10 @@ func getQualityDisplayLabel() -> String:
 			return "极高"
 
 func onPauseQualityCyclePressed() -> void:
-	var nextLevel: int = (GraphicsQuality.qualityLevel + 1) % 3
+	var nextLevel: int = (GraphicsQuality.qualityLevel + 1) % 4
 	GraphicsQuality.set_level(nextLevel)
 	if isWebProfileActive():
-		GraphicsQuality.antiAliasLevel = 0
+		GraphicsQuality.antiAliasLevel = 1 if nextLevel >= 2 else 0
 		GraphicsQuality.shadowsEnabled = (nextLevel >= 1)
 		GraphicsQuality.postProcessEnabled = true
 	GraphicsQuality.save_settings()
@@ -2383,7 +2385,7 @@ func applyPerformanceProfile() -> void:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 			if vp:
-				vp.scaling_3d_scale = 0.80
+				vp.scaling_3d_scale = 1.0
 			if camera:
 				camera.far = 165.0
 			if is_instance_valid(playerLight):
@@ -2413,7 +2415,7 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", false)
-		else:
+		elif q == 2:
 			RenderingServer.directional_shadow_atlas_set_size(2048, true)
 			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 			if light:
@@ -2421,6 +2423,27 @@ func applyPerformanceProfile() -> void:
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 				light.directional_shadow_blend_splits = false
 				light.directional_shadow_max_distance = 70.0
+			if environment:
+				environment.glow_enabled = GraphicsQuality.postProcessEnabled
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+			if vp:
+				vp.scaling_3d_scale = 1.0
+			if camera:
+				camera.far = 260.0
+			if is_instance_valid(playerLight):
+				playerLight.visible = true
+			if mvDirection != null:
+				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
+				mvDirection.set("webSmartPostEnabled", false)
+				mvDirection.set("webMinimalPostEnabled", false)
+		else:
+			RenderingServer.directional_shadow_atlas_set_size(2048, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+			if light:
+				light.shadow_enabled = GraphicsQuality.shadowsEnabled
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				light.directional_shadow_blend_splits = true
+				light.directional_shadow_max_distance = 75.0
 			if environment:
 				environment.glow_enabled = GraphicsQuality.postProcessEnabled
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
