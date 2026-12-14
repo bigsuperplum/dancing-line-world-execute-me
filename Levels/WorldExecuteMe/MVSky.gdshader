@@ -18,6 +18,7 @@ uniform float pulseRingStrength : hint_range(0.0, 1.0) = 0.0;
 uniform float voidCrackStrength : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 fogHorizonColor : source_color = vec3(0.11, 0.23, 0.26);
 uniform float fogHorizonBlend : hint_range(0.0, 1.0) = 0.45;
+uniform float webFastSky : hint_range(0.0, 1.0) = 0.0;
 
 float hash(vec2 cell) {
 	vec3 p = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
@@ -79,7 +80,9 @@ void sky() {
 	vec3 nightSpark = mix(vec3(1.0,0.79,0.54),vec3(0.58,0.86,1.0),coldSolitude);
 	spark = mix(spark,nightSpark,night);
 	vec2 field = ray * 3.1 + vec2(scroll * 0.42, -scroll * 0.3);
-	float haze = mist(field) * 0.55 + mist(field * 2.47 + vec2(0.0,scroll)) * 0.32 + mist(field * 5.3) * 0.13;
+	float haze = webFastSky > 0.5
+		? (mist(field) * 0.64 + mist(field * 2.55 + vec2(0.0, scroll)) * 0.36)
+		: (mist(field) * 0.55 + mist(field * 2.47 + vec2(0.0,scroll)) * 0.32 + mist(field * 5.3) * 0.13);
 	float lightX = mix(0.23,0.78,0.5 + 0.5 * sin(t * 0.089));
 	float sweep = lens.y - 0.24 + (lens.x - lightX) * 0.34 - 0.11 * sin(ray.x * 6.0 + t * 0.10);
 	float halo = exp(-abs(sweep) * 4.5);
@@ -89,7 +92,7 @@ void sky() {
 	base += dark * spark * backlight * (0.021 + 0.023 * pulseRingStrength + 0.006 * vocalEnv);
 
 	// Far silhouettes follow world azimuth. Integer repeats meet at the panorama seam.
-	if (dark > 0.001 && night < 0.999) {
+	if (dark * (1.0 - night) * (1.0 - depWin) > 0.01) {
 		for (int i=0; i<2; i++) {
 			float layer = float(i);
 			float count = mix(148.0,84.0,layer);
@@ -109,7 +112,7 @@ void sky() {
 	}
 
 	// Pale chapters are seen from above the cloud line.
-	if (soft > 0.001) {
+	if (soft * lightSky > 0.005) {
 		vec3 skyTint = mix(vec3(0.19,0.52,0.53),vec3(0.23,0.27,0.46),frost);
 		skyTint = mix(skyTint,vec3(0.16,0.34,0.61),white);
 		vec3 sun = mix(vec3(0.95,0.71,0.45),vec3(0.86,0.90,1.0),frost + white);
@@ -171,7 +174,7 @@ void sky() {
 		base += silk * auroraStrength * (exp(-abs(arc)*10.0) * (0.08 + waves * 0.10) + 0.036 * band(arc+0.056,0.008));
 		base += vec3(0.98,0.49,0.21) * band(arc+0.026,0.003) * auroraStrength * 0.085 * (1.0 - coldSolitude);
 	}
-	if (dark > 0.002) {
+	if (dark * (1.0 - depWin) > 0.01) {
 		vec2 st = ray * 59.0;
 		vec2 cell = floor(st);
 		float id = hash(cell);
@@ -183,7 +186,7 @@ void sky() {
 		vec3 starHot = mix(vec3(1.0,0.75,0.36),vec3(0.42,0.84,1.0),coldSolitude);
 		base += mix(spark,starHot,step(0.94,id)) * (dotStar + 0.36*glint) * step(0.935-night*0.13,id) * dark * (0.22 + night * 0.86) * twinkle;
 	}
-	if (phase > 0.001) {
+	if (dark * phase > 0.01) {
 		float dial = length(ray - vec2(0.64,0.25));
 		float track = band(dial - 0.44,0.002) + band(dial - 0.51,0.003) + band(dial - 0.514,0.0014);
 		float astro = atan(ray.y - 0.25,ray.x-0.64);

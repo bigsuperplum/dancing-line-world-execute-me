@@ -48,6 +48,7 @@ var completionPowerOff: float = 0.0
 var postAllowed: bool = true
 var webSmartPostEnabled: bool = false
 var webMinimalPostEnabled: bool = false
+var forcePrewarmPost: bool = false
 var level: Node3D
 var levelCamera: Camera3D
 var levelPlayer: Node3D
@@ -379,6 +380,13 @@ func effectState(time: float, rhythm: Dictionary = {}) -> Dictionary:
 
 func updateWorld(time: float, _delta: float, rhythm: Dictionary = {}) -> void:
 	if postMaterial == null:
+		return
+	if forcePrewarmPost:
+		if is_instance_valid(postLayer) and not postLayer.visible:
+			postLayer.visible = true
+		if is_instance_valid(postRect) and not postRect.visible:
+			postRect.visible = true
+		postMaterial.set_shader_parameter("postMix", 0.0)
 		return
 	if not postAllowed:
 		if is_instance_valid(postLayer) and postLayer.visible:

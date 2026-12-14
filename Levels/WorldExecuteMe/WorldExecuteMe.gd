@@ -240,6 +240,9 @@ var pauseToggleRow: HBoxContainer
 var pauseHintLabel: Label
 var pauseAutoCheckbox: CheckBox
 var forceWebProfile: bool = false
+var webAudioUnlocked: bool = false
+var webPrewarmRig: Node3D
+var webPrewarmFramesLeft: int = 0
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
 var activeTouchIndices: Dictionary = {}
@@ -431,6 +434,9 @@ func _ready() -> void:
 	add_child(tailRibbonAligner)
 	ensureChartStudio()
 	ensureDemoPlayer()
+	if isWebProfileActive():
+		prewarmWebAudioSamples()
+		startWebShaderPrewarm()
 	if hud and is_instance_valid(hud.chapterBanner):
 		hud.chapterBanner.visible = false
 		hud.chapterBanner.modulate.a = 0.0
@@ -2384,6 +2390,8 @@ func applyPerformanceProfile() -> void:
 			if environment:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if skyMaterial:
+				skyMaterial.set_shader_parameter("webFastSky", 1.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
@@ -2405,6 +2413,8 @@ func applyPerformanceProfile() -> void:
 			if environment:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if skyMaterial:
+				skyMaterial.set_shader_parameter("webFastSky", 1.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
@@ -2425,7 +2435,9 @@ func applyPerformanceProfile() -> void:
 				light.directional_shadow_max_distance = 70.0
 			if environment:
 				environment.glow_enabled = GraphicsQuality.postProcessEnabled
-				environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if skyMaterial:
+				skyMaterial.set_shader_parameter("webFastSky", 0.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
@@ -2446,7 +2458,9 @@ func applyPerformanceProfile() -> void:
 				light.directional_shadow_max_distance = 75.0
 			if environment:
 				environment.glow_enabled = GraphicsQuality.postProcessEnabled
-				environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if skyMaterial:
+				skyMaterial.set_shader_parameter("webFastSky", 0.0)
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
@@ -2490,7 +2504,7 @@ func setupWorld() -> void:
 	skyMaterial.shader = SKY_SHADER
 	var skyResource: Sky = Sky.new()
 	skyResource.sky_material = skyMaterial
-	skyResource.process_mode = Sky.PROCESS_MODE_REALTIME
+	skyResource.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	skyResource.radiance_size = Sky.RADIANCE_SIZE_32
 
 	environment = Environment.new()
@@ -7099,7 +7113,8 @@ func applyStageAtmosphere(time: float, lerpFactor: float, voice: float, rhythm: 
 			lightRot = Vector3(-52.0, -28.0, 0.0)
 			lightCol = Color("6a84a8")
 			lightEnergy = 0.04
-		keyLight.rotation_degrees = lightRot
+		if not keyLight.rotation_degrees.is_equal_approx(lightRot):
+			keyLight.rotation_degrees = lightRot
 		keyLight.light_color = lightCol
 		keyLight.light_energy = lightEnergy
 
@@ -8145,9 +8160,132 @@ func onAutoRequested() -> void:
 	else:
 		requestStart(true)
 
+func prewarmWebAudioSamples() -> void:
+	if not AudioServer.has_method("register_stream_as_sample"):
+		return
+	var streams: Array[AudioStream] = []
+	if is_instance_valid(player) and player.levelData != null and player.levelData.levelAudioClip != null:
+		streams.append(player.levelData.levelAudioClip)
+	if Player.HIT_CLIP != null:
+		streams.append(Player.HIT_CLIP)
+	if Player.DROWNED_CLIP != null:
+		streams.append(Player.DROWNED_CLIP)
+	for st: AudioStream in streams:
+		if st != null and not AudioServer.is_stream_registered_as_sample(st):
+			AudioServer.register_stream_as_sample(st)
+
+func unlockWebAudioOnGesture() -> void:
+	if webAudioUnlocked or not isWebProfileActive():
+		return
+	webAudioUnlocked = true
+	prewarmWebAudioSamples()
+	var wakeStream: AudioStream = Player.HIT_CLIP if Player.HIT_CLIP != null else (player.levelData.levelAudioClip if (is_instance_valid(player) and player.levelData != null) else null)
+	if wakeStream == null:
+		return
+	# Silent 50ms user-gesture playback wakes browser AudioContext 2.2s before the cyan gate.
+	var probe: AudioStreamPlayer = AudioStreamPlayer.new()
+	probe.stream = wakeStream
+	probe.volume_db = -80.0
+	probe.playback_type = AudioServer.PLAYBACK_TYPE_SAMPLE
+	add_child(probe)
+	probe.play(0.0)
+	get_tree().create_timer(0.05).timeout.connect(func() -> void:
+		if is_instance_valid(probe):
+			probe.stop()
+			probe.queue_free()
+	)
+
+func startWebShaderPrewarm() -> void:
+	if not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
+		return
+	finishWebShaderPrewarm()
+	var seenShaders: Dictionary = {}
+	var meshMats: Array[ShaderMaterial] = []
+	var mmMats: Array[ShaderMaterial] = []
+	var stack: Array[Node] = [self]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is GeometryInstance3D:
+			var g: GeometryInstance3D = n as GeometryInstance3D
+			var mat: Material = g.material_override
+			if mat == null and n is MeshInstance3D:
+				var mi: MeshInstance3D = n as MeshInstance3D
+				if mi.mesh != null and mi.mesh.get_surface_count() > 0:
+					mat = mi.get_active_material(0)
+			if mat is ShaderMaterial:
+				var sm: ShaderMaterial = mat as ShaderMaterial
+				if sm.shader != null:
+					var isMM: bool = n is MultiMeshInstance3D
+					var key: String = "%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0]
+					if not seenShaders.has(key):
+						seenShaders[key] = true
+						if isMM:
+							mmMats.append(sm)
+						else:
+							meshMats.append(sm)
+		for ch: Node in n.get_children():
+			stack.append(ch)
+	if not meshMats.is_empty() or not mmMats.is_empty():
+		var st: SurfaceTool = SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv2(Vector2(1.0, 0.0))
+		st.set_color(Color.WHITE)
+		st.add_vertex(Vector3(0.0, 0.0, 0.0))
+		st.add_vertex(Vector3(0.0005, 0.0, 0.0))
+		st.add_vertex(Vector3(0.0, 0.0005, 0.0))
+		var tinyMesh: ArrayMesh = st.commit()
+		webPrewarmRig = Node3D.new()
+		webPrewarmRig.name = "WebShaderPrewarmRig"
+		webPrewarmRig.position = Vector3(0.0, 0.0, -3.5)
+		camera.add_child(webPrewarmRig)
+		for i: int in range(meshMats.size()):
+			var q: MeshInstance3D = MeshInstance3D.new()
+			q.mesh = tinyMesh
+			q.material_override = meshMats[i]
+			q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			q.extra_cull_margin = 100.0
+			q.position = Vector3(float(i % 8) * 0.001, float(i / 8) * 0.001, 0.0)
+			webPrewarmRig.add_child(q)
+		for j: int in range(mmMats.size()):
+			var mm: MultiMesh = MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.use_custom_data = true
+			mm.mesh = tinyMesh
+			mm.instance_count = 1
+			mm.set_instance_transform(0, Transform3D.IDENTITY)
+			mm.set_instance_color(0, Color.WHITE)
+			mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+			mmi.multimesh = mm
+			mmi.material_override = mmMats[j]
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.extra_cull_margin = 100.0
+			mmi.position = Vector3(float(j % 8) * 0.001, -0.01 - float(j / 8) * 0.001, 0.0)
+			webPrewarmRig.add_child(mmi)
+	if is_instance_valid(mvDirection):
+		mvDirection.set("forcePrewarmPost", true)
+		if mvDirectionAcceptsRhythm:
+			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+		else:
+			mvDirection.call("updateWorld", songTime, 0.0)
+	webPrewarmFramesLeft = 2
+
+func finishWebShaderPrewarm() -> void:
+	webPrewarmFramesLeft = 0
+	if is_instance_valid(webPrewarmRig):
+		webPrewarmRig.queue_free()
+		webPrewarmRig = null
+	if is_instance_valid(mvDirection) and bool(mvDirection.get("forcePrewarmPost")):
+		mvDirection.set("forcePrewarmPost", false)
+		applyPerformanceProfile()
+
 func requestStart(auto: bool = false) -> void:
 	if counting or running or turns.is_empty():
 		return
+	unlockWebAudioOnGesture()
 	uiTransitionGeneration += 1
 	dismissStartPageAnimated()
 	awaitingReviveStart = false
@@ -8290,6 +8428,8 @@ func startMusicAt(startSec: float, compensateOutputLatency: bool = true) -> void
 	freshTrack.bus = "Master"
 	freshTrack.pitch_scale = player.levelData.timeScale
 	freshTrack.volume_db = linear_to_db(maxf(player.musicVolume, 0.001))
+	if isWebProfileActive():
+		freshTrack.playback_type = AudioServer.PLAYBACK_TYPE_SAMPLE
 	add_child(freshTrack)
 	player.SoundTrack = freshTrack
 	outputLatencySeconds = AudioServer.get_output_latency()
@@ -8309,7 +8449,8 @@ func finishIntro(overshootSec: float = 0.0) -> void:
 	player.linear_velocity = Vector3.ZERO
 	player.Speed = 0.0
 	player.allowTurn = true
-	mvGameplay.restoreAt(0.0)
+	if not isWebProfileActive():
+		mvGameplay.restoreAt(0.0)
 	nextTurn = 0
 	manualExpectedTurn = 0
 	syncHeading()
@@ -8543,6 +8684,10 @@ func onTurn() -> void:
 	hud.timingLabel.text = ""
 
 func _process(delta: float) -> void:
+	if webPrewarmFramesLeft > 0:
+		webPrewarmFramesLeft -= 1
+		if webPrewarmFramesLeft <= 0:
+			finishWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
 	if paused:
 		return
@@ -8583,6 +8728,9 @@ func _process(delta: float) -> void:
 				if audioSongTime >= 0.0:
 					reachedGate = true
 					gateOvershoot = audioSongTime
+				elif isWebProfileActive() and introElapsed >= totalIntroDuration + 0.035:
+					reachedGate = true
+					gateOvershoot = 0.0
 			else:
 				var elapsedTraveled: float = maxf(0.0, introElapsed - introPauseDuration)
 				introGlidedSeconds = maxf(introGlidedSeconds, minf(elapsedTraveled, INTRO_SECONDS))

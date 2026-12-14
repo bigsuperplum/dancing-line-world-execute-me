@@ -533,10 +533,9 @@ func sampleBackdropLuminance() -> float:
 			luma = maxf(luma, procSky.sky_top_color.get_luminance())
 		elif mat is ShaderMaterial:
 			var shaderSky: ShaderMaterial = mat as ShaderMaterial
-			for key: String in ["topColor", "skyTopColor", "zenithColor", "top_color", "sky_top"]:
-				var param: Variant = shaderSky.get_shader_parameter(key)
-				if param is Color:
-					luma = maxf(luma, (param as Color).get_luminance())
+			var zenithParam: Variant = shaderSky.get_shader_parameter("zenithColor")
+			if zenithParam is Color:
+				luma = maxf(luma, (zenithParam as Color).get_luminance())
 	return luma
 
 func applyForegroundPalette(useDark: bool) -> void:
@@ -590,7 +589,8 @@ func _process(delta: float) -> void:
 	if layoutMode != lastLayoutMode:
 		updateLayout()
 
-	var useDark: bool = sampleBackdropLuminance() > 0.45
+	var backdropLuma: float = sampleBackdropLuminance()
+	var useDark: bool = backdropLuma > (0.42 if darkForeground else 0.48)
 	if useDark != darkForeground:
 		applyForegroundPalette(useDark)
 
