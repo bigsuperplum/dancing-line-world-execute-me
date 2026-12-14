@@ -23,6 +23,7 @@ uniform float crtShutdown : hint_range(0.0, 1.0) = 0.0;
 uniform float warmthShift : hint_range(-1.0, 1.0) = 0.0;
 uniform float execPart : hint_range(0.0, 2.0) = 0.0;
 uniform float execBurst : hint_range(0.0, 1.0) = 0.0;
+uniform float postMix : hint_range(0.0, 1.0) = 1.0;
 
 highp float hash21(highp vec2 value) {
 	highp vec3 p3 = fract(vec3(value.xyx) * 0.1031);
@@ -54,6 +55,7 @@ void fragment() {
 
 	// Sample 1 of <= 3 total textureLod calls
 	vec3 color = textureLod(screenTexture, sampleUV, 0.0).rgb;
+	vec3 baseColor = color;
 
 	float prismOuter = 0.0;
 	vec2 radialUvDir = vec2(1.0, 0.0);
@@ -293,5 +295,6 @@ void fragment() {
 		color += rimTint * (rimGlow * 0.26 + apertureRing * 0.14);
 	}
 
+	color = mix(baseColor, color, postMix);
 	COLOR = vec4(clamp(color, vec3(0.0), vec3(1.0)), 1.0);
 }

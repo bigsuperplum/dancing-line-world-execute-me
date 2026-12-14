@@ -656,9 +656,14 @@ func updateWorld(time: float) -> void:
 								slideOffset = float(feedSide) * 4.8 * (slamRem * slamRem * slamRem)
 							else:
 								slideOffset = 0.0
-			cardNode.visible = cardVis
-			cardNode.position = basePos + road.SIDE * slideOffset
-			cardNode.basis = baseBasis * Basis(U, yawJitter) if absf(yawJitter) > 0.0001 else baseBasis
+			var prevSlide: float = float(feeder.get("lastSlide", 999.0))
+			var prevYaw: float = float(feeder.get("lastYaw", 999.0))
+			if cardNode.visible != cardVis or absf(slideOffset - prevSlide) > 0.0001 or absf(yawJitter - prevYaw) > 0.0001:
+				feeder["lastSlide"] = slideOffset
+				feeder["lastYaw"] = yawJitter
+				cardNode.visible = cardVis
+				cardNode.position = basePos + road.SIDE * slideOffset
+				cardNode.basis = baseBasis * Basis(U, yawJitter) if absf(yawJitter) > 0.0001 else baseBasis
 	for item: Dictionary in pieces:
 		var part: Node3D = item.node
 		var age: float = time-item.start
@@ -712,10 +717,13 @@ func updateWorld(time: float) -> void:
 		var sBaseRot: Vector3 = shard.get("baseRot", Vector3.ZERO) as Vector3
 		var sSide: int = int(shard["side"])
 		if sAge < -0.40:
-			sView.visible = true
-			sView.position = sBase
-			sView.rotation = sBaseRot
+			if int(shard.get("lastBucket", -9)) != 0:
+				shard["lastBucket"] = 0
+				sView.visible = true
+				sView.position = sBase
+				sView.rotation = sBaseRot
 		elif sAge < 0.0:
+			shard["lastBucket"] = 1
 			sView.visible = true
 			var u: float = clampf((sAge + 0.40) / 0.40, 0.0, 1.0)
 			var q: float = u * u
@@ -725,6 +733,7 @@ func updateWorld(time: float) -> void:
 			sView.position = sBase + Vector3(float(sSide) * 0.10 * q, 0.12 * q + buzzY, 0.0)
 			sView.rotation = sBaseRot + Vector3(buzzR, 0.0, -float(sSide) * (0.14 * q + buzzR * 0.6))
 		elif sAge < 1.45:
+			shard["lastBucket"] = 2
 			sView.visible = true
 			var popY: float = sAge * float(shard["popVel"]) - sAge * sAge * 24.0
 			var kickX: float = float(sSide) * (0.10 + sAge * float(shard["outVel"]) + sAge * sAge * 2.2)
@@ -736,7 +745,9 @@ func updateWorld(time: float) -> void:
 				-float(sSide) * (0.14 + sAge * float(shard["rollVel"]))
 			)
 		else:
-			sView.visible = false
+			if int(shard.get("lastBucket", -9)) != 3:
+				shard["lastBucket"] = 3
+				sView.visible = false
 	for grip: Dictionary in jaws:
 		var age: float = time-grip.start
 		var open: float = 1.0-smoothstep(-0.68,-0.32,age)

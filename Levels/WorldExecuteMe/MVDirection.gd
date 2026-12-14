@@ -31,11 +31,23 @@ const EFFECT_UNIFORM_MAP: Dictionary = {
 var shots: Array[Dictionary] = []
 var effects: Array[Dictionary] = []
 var looks: Array[Dictionary] = []
+var shotStarts: PackedFloat32Array = PackedFloat32Array()
+var shotEnds: PackedFloat32Array = PackedFloat32Array()
+var shotFades: PackedFloat32Array = PackedFloat32Array()
+var effectStarts: PackedFloat32Array = PackedFloat32Array()
+var effectEnds: PackedFloat32Array = PackedFloat32Array()
+var effectFades: PackedFloat32Array = PackedFloat32Array()
+var lookStarts: PackedFloat32Array = PackedFloat32Array()
+var lookEnds: PackedFloat32Array = PackedFloat32Array()
+var lookFades: PackedFloat32Array = PackedFloat32Array()
 var postLayer: CanvasLayer
 var postRect: ColorRect
 var postMaterial: ShaderMaterial
 var storyRed: float = 0.0
 var completionPowerOff: float = 0.0
+var postAllowed: bool = true
+var webSmartPostEnabled: bool = false
+var webMinimalPostEnabled: bool = false
 var level: Node3D
 var levelCamera: Camera3D
 var levelPlayer: Node3D
@@ -47,6 +59,36 @@ func build(ownerLevel: Node3D, data: Dictionary) -> void:
 	shots.assign(data.get("shots", []))
 	effects.assign(data.get("effects", []))
 	looks.assign(data.get("looks", []))
+	shotStarts.resize(shots.size())
+	shotEnds.resize(shots.size())
+	shotFades.resize(shots.size())
+	for i: int in range(shots.size()):
+		var c: Dictionary = shots[i]
+		var st: float = float(c.get("start", 0.0))
+		var en: float = float(c.get("end", st))
+		shotStarts[i] = st
+		shotEnds[i] = en
+		shotFades[i] = minf(float(c.get("fade", 0.6)), (en - st) * 0.5)
+	effectStarts.resize(effects.size())
+	effectEnds.resize(effects.size())
+	effectFades.resize(effects.size())
+	for i: int in range(effects.size()):
+		var c: Dictionary = effects[i]
+		var st: float = float(c.get("start", 0.0))
+		var en: float = float(c.get("end", st))
+		effectStarts[i] = st
+		effectEnds[i] = en
+		effectFades[i] = minf(float(c.get("fade", 0.12)), (en - st) * 0.5)
+	lookStarts.resize(looks.size())
+	lookEnds.resize(looks.size())
+	lookFades.resize(looks.size())
+	for i: int in range(looks.size()):
+		var c: Dictionary = looks[i]
+		var st: float = float(c.get("start", 0.0))
+		var en: float = float(c.get("end", st))
+		lookStarts[i] = st
+		lookEnds[i] = en
+		lookFades[i] = minf(float(c.get("fade", 0.35)), (en - st) * 0.5)
 	postLayer = CanvasLayer.new()
 	postLayer.name = "MVPostLayer"
 	postLayer.layer = 4
@@ -81,10 +123,16 @@ func isLockedBenchmarkZone(time: float) -> bool:
 
 func cameraState(time: float) -> Dictionary:
 	var state: Dictionary = {"yaw": 0.0, "roll": 0.0, "zoom": 1.0, "height": 0.0, "lateral": 0.0, "focusWeight": 1.0}
-	for cue: Dictionary in shots:
-		var weight: float = windowWeight(cue, time, 0.6)
+	for i: int in range(shotStarts.size()):
+		var start: float = shotStarts[i]
+		var end: float = shotEnds[i]
+		if time <= start or time >= end:
+			continue
+		var fade: float = shotFades[i]
+		var weight: float = 1.0 if fade <= 0.0 else (smoothstep(start, start + fade, time) * (1.0 - smoothstep(end - fade, end, time)))
 		if weight <= 0.0:
 			continue
+		var cue: Dictionary = shots[i]
 		for key: String in ["yaw", "roll", "height", "lateral"]:
 			state[key] = float(state[key]) + float(cue.get(key, 0.0)) * weight
 		state["zoom"] = float(state["zoom"]) * lerpf(1.0, float(cue.get("zoom", 1.0)), weight)
@@ -119,10 +167,16 @@ func lookState(time: float) -> Dictionary:
 		"backgroundWeight": 0.0,
 		"floorWeight": 0.0,
 	}
-	for cue: Dictionary in looks:
-		var weight: float = windowWeight(cue, time, 0.35)
+	for i: int in range(lookStarts.size()):
+		var start: float = lookStarts[i]
+		var end: float = lookEnds[i]
+		if time <= start or time >= end:
+			continue
+		var fade: float = lookFades[i]
+		var weight: float = 1.0 if fade <= 0.0 else (smoothstep(start, start + fade, time) * (1.0 - smoothstep(end - fade, end, time)))
 		if weight <= 0.0:
 			continue
+		var cue: Dictionary = looks[i]
 		for key: String in ["contrast", "saturation", "scanlines"]:
 			state[key] = lerpf(float(state[key]), float(cue.get(key, state[key])), weight)
 		if cue.has("warmth") or cue.has("warmthEnd"):
@@ -289,10 +343,16 @@ func effectState(time: float, rhythm: Dictionary = {}) -> Dictionary:
 	var barWave: float = clampf(float(rhythm.get("barWave", 0.0)), 0.0, 1.0)
 	var vocalEnv: float = clampf(float(rhythm.get("vocalEnv", 0.0)), 0.0, 1.0)
 	var sineWave: float = 0.5 + 0.5 * sin(time * 4.2)
-	for cue: Dictionary in effects:
-		var weight: float = windowWeight(cue, time, 0.12)
+	for i: int in range(effectStarts.size()):
+		var start: float = effectStarts[i]
+		var end: float = effectEnds[i]
+		if time <= start or time >= end:
+			continue
+		var fade: float = effectFades[i]
+		var weight: float = 1.0 if fade <= 0.0 else (smoothstep(start, start + fade, time) * (1.0 - smoothstep(end - fade, end, time)))
 		if weight <= 0.0:
 			continue
+		var cue: Dictionary = effects[i]
 		for key: String in EFFECT_KEYS:
 			var baseVal: float = float(cue.get(key, 0.0))
 			if baseVal > 0.0:
@@ -320,6 +380,14 @@ func effectState(time: float, rhythm: Dictionary = {}) -> Dictionary:
 func updateWorld(time: float, _delta: float, rhythm: Dictionary = {}) -> void:
 	if postMaterial == null:
 		return
+	if not postAllowed:
+		if is_instance_valid(postLayer) and postLayer.visible:
+			postLayer.visible = false
+		if is_instance_valid(postRect) and postRect.visible:
+			postRect.visible = false
+		return
+	if is_instance_valid(postLayer) and not postLayer.visible:
+		postLayer.visible = true
 	if is_instance_valid(level):
 		if not is_instance_valid(levelCamera):
 			levelCamera = level.get("camera") as Camera3D
@@ -357,7 +425,26 @@ func updateWorld(time: float, _delta: float, rhythm: Dictionary = {}) -> void:
 		effect["rgb"] = maxf(float(effect["rgb"]), cutSpark * 0.34)
 		effect["tear"] = maxf(float(effect["tear"]), cutSpark * 0.24)
 		effect["red"] = maxf(float(effect["red"]) * (1.0 - smoothstep(0.35, 0.85, cp)), cutSpark * 0.42)
+	var postMixVal: float = 1.0
+	if webSmartPostEnabled:
+		var drama: float = maxf(float(effect["blind"]), float(effect["crtShutdown"]))
+		drama = maxf(drama, maxf(execPart, execBurst))
+		if webMinimalPostEnabled:
+			drama = maxf(drama, maxf(0.0, float(effect["red"]) - 0.24) * 2.5)
+		else:
+			drama = maxf(drama, maxf(0.0, float(effect["red"]) - 0.14) * 2.5)
+			drama = maxf(drama, maxf(0.0, float(effect["invert"]) - 0.04) * 5.0)
+			drama = maxf(drama, maxf(0.0, float(effect["tear"]) - 0.16) * 4.0)
+			drama = maxf(drama, maxf(0.0, float(effect["letterbox"]) - 0.08) * 3.0)
+		postMixVal = clampf(drama * 2.8, 0.0, 1.0)
+		if postMixVal <= 0.002:
+			if is_instance_valid(postRect) and postRect.visible:
+				postRect.visible = false
+			return
+	if is_instance_valid(postRect) and not postRect.visible:
+		postRect.visible = true
 	var look: Dictionary = lookState(time)
+	postMaterial.set_shader_parameter("postMix", postMixVal)
 	postMaterial.set_shader_parameter("songTime", time)
 	postMaterial.set_shader_parameter("beatPulse", beatPulse)
 	postMaterial.set_shader_parameter("vocalEnv", vocalEnv)

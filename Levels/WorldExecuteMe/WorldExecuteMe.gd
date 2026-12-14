@@ -235,9 +235,11 @@ var pauseOffsetPlusButton: Button
 var pauseVolumeMinusButton: Button
 var pauseVolumeLabel: Label
 var pauseVolumePlusButton: Button
+var pauseQualityButton: Button
 var pauseToggleRow: HBoxContainer
 var pauseHintLabel: Label
 var pauseAutoCheckbox: CheckBox
+var forceWebProfile: bool = false
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
 var activeTouchIndices: Dictionary = {}
@@ -360,6 +362,8 @@ func _ready() -> void:
 			realtimeReportPath = argument.trim_prefix("--verify-report=")
 		if argument.begins_with("--capture="):
 			capturePath = argument.trim_prefix("--capture=")
+		if argument == "--web-profile":
+			forceWebProfile = true
 		if argument.begins_with("--capture-time="):
 			captureTime = argument.trim_prefix("--capture-time=").to_float()
 
@@ -381,8 +385,23 @@ func _ready() -> void:
 	syncDebugOverlayVisibility()
 	var settings: ConfigFile = ConfigFile.new()
 	settings.load(GraphicsQuality.SETTINGS_PATH)
-	if not settings.has_section_key(GraphicsQuality.SECTION, "antialiasing_level"):
-		GraphicsQuality.antiAliasLevel = 2
+	if isWebProfileActive():
+		var migratedV: int = int(settings.get_value(GraphicsQuality.SECTION, "web_perf_profile_v", 0))
+		if forceWebProfile or migratedV < 2:
+			GraphicsQuality.qualityLevel = 1
+			GraphicsQuality.antiAliasLevel = 0
+			GraphicsQuality.shadowsEnabled = true
+			GraphicsQuality.postProcessEnabled = true
+			if not forceWebProfile:
+				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 2)
+				settings.set_value(GraphicsQuality.SECTION, "quality_level", GraphicsQuality.qualityLevel)
+				settings.set_value(GraphicsQuality.SECTION, "antialiasing_level", GraphicsQuality.antiAliasLevel)
+				settings.set_value(GraphicsQuality.SECTION, "shadows_enabled", GraphicsQuality.shadowsEnabled)
+				settings.set_value(GraphicsQuality.SECTION, "post_process_enabled", GraphicsQuality.postProcessEnabled)
+				settings.save(GraphicsQuality.SETTINGS_PATH)
+	else:
+		if not settings.has_section_key(GraphicsQuality.SECTION, "antialiasing_level"):
+			GraphicsQuality.antiAliasLevel = 2
 	wireTemplateStartPage()
 	wireTemplateLevelUI()
 	buildPauseAutoToggle()
@@ -537,7 +556,12 @@ func wireTemplateStartPage() -> void:
 	latency.maxVal = INF
 	player.musicDelay = float(offsetMs) / 1000.0
 	startPage.set_setting("latency", player.musicDelay)
+	startPage.set_setting("quality", GraphicsQuality.get_quality_label())
 	startPage.set_setting("antialiasing", GraphicsQuality.get_antialiasing_label())
+	if is_instance_valid(startPage.shadowCheckbox):
+		startPage.shadowCheckbox.set_pressed_no_signal(GraphicsQuality.shadowsEnabled)
+	if is_instance_valid(startPage.postCheckbox):
+		startPage.postCheckbox.set_pressed_no_signal(GraphicsQuality.postProcessEnabled)
 	startPage.autoplayArea.hide()
 	startPage.get_node("UIContainer/AutoplayHitTarget").hide()
 	var hintLabel: Label = startPage.topBar.get_node("HintLabel") as Label
@@ -1550,6 +1574,10 @@ func buildPauseAutoToggle() -> void:
 	pauseVolumePlusButton.pressed.connect(func() -> void: adjustMusicVolume(0.1))
 	volumeRow.add_child(pauseVolumePlusButton)
 
+	pauseQualityButton = makePauseActionButton("PauseQualityButton", "画质: 标准 (60fps)", false, 44.0)
+	pauseQualityButton.pressed.connect(onPauseQualityCyclePressed)
+	menuVBox.add_child(pauseQualityButton)
+
 	pauseToggleRow = HBoxContainer.new()
 	pauseToggleRow.name = "PauseTogglesRow"
 	pauseToggleRow.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1652,6 +1680,9 @@ func layoutPauseAndTouchControls(layoutMode: int, safeInsets: Vector4) -> void:
 			pauseOffsetLabel.add_theme_font_size_override("font_size", 20 if isPortrait else 16)
 		if is_instance_valid(pauseVolumeLabel):
 			pauseVolumeLabel.add_theme_font_size_override("font_size", 20 if isPortrait else 16)
+		if is_instance_valid(pauseQualityButton):
+			pauseQualityButton.custom_minimum_size = Vector2(0.0, btnH)
+			pauseQualityButton.add_theme_font_size_override("font_size", 19 if isPortrait else 16)
 		if is_instance_valid(pauseAutoCheckbox):
 			pauseAutoCheckbox.custom_minimum_size = Vector2(0.0, btnH)
 			pauseAutoCheckbox.add_theme_font_size_override("font_size", 19 if isPortrait else 16)
@@ -1700,6 +1731,8 @@ func syncPauseMenuReadouts() -> void:
 	if is_instance_valid(pauseVolumeLabel) and is_instance_valid(player):
 		var volPct: int = clampi(roundi(player.musicVolume * 100.0), 0, 100)
 		pauseVolumeLabel.text = "音量: %d%%" % volPct
+	if is_instance_valid(pauseQualityButton):
+		pauseQualityButton.text = "画质档位: %s" % getQualityDisplayLabel()
 	if is_instance_valid(pauseContinueSafeButton):
 		var safeTime: float = computeAvailableSafeSpotTime()
 		var hasSafe: bool = safeTime > 0.05
@@ -2019,17 +2052,47 @@ func onStartPageSettingChanged(key: String, value: Variant) -> void:
 	match key:
 		"latency":
 			offsetMs = roundi(float(value) * 1000.0)
-		"quality":
-			applyShadowSettings()
+		"quality", "antialiasing":
+			applyPerformanceProfile()
 
 func onStartPageShadowToggled(_isOn: bool) -> void:
-	applyShadowSettings()
+	applyPerformanceProfile()
 
-func onStartPagePostToggled(isOn: bool) -> void:
-	if environment:
-		environment.glow_enabled = isOn
-	if mvDirection and mvDirection.get("postLayer") != null:
-		(mvDirection.get("postLayer") as CanvasLayer).visible = isOn
+func onStartPagePostToggled(_isOn: bool) -> void:
+	applyPerformanceProfile()
+
+func isWebProfileActive() -> bool:
+	return forceWebProfile or OS.has_feature("web") or OS.get_name() == "Web"
+
+func getQualityDisplayLabel() -> String:
+	match GraphicsQuality.qualityLevel:
+		0:
+			return "流畅 (低)"
+		1:
+			return "标准 (中)"
+		2:
+			return "高清 (高)"
+		_:
+			return "极高"
+
+func onPauseQualityCyclePressed() -> void:
+	var nextLevel: int = (GraphicsQuality.qualityLevel + 1) % 3
+	GraphicsQuality.set_level(nextLevel)
+	if isWebProfileActive():
+		GraphicsQuality.antiAliasLevel = 0
+		GraphicsQuality.shadowsEnabled = (nextLevel >= 1)
+		GraphicsQuality.postProcessEnabled = true
+	GraphicsQuality.save_settings()
+	applyPerformanceProfile()
+	var startPage: StartPage = player.get_node_or_null("StartPage") as StartPage if is_instance_valid(player) else null
+	if is_instance_valid(startPage):
+		startPage.set_setting("quality", GraphicsQuality.get_quality_label())
+		startPage.set_setting("antialiasing", GraphicsQuality.get_antialiasing_label())
+		if is_instance_valid(startPage.shadowCheckbox):
+			startPage.shadowCheckbox.set_pressed_no_signal(GraphicsQuality.shadowsEnabled)
+		if is_instance_valid(startPage.postCheckbox):
+			startPage.postCheckbox.set_pressed_no_signal(GraphicsQuality.postProcessEnabled)
+	syncPauseMenuReadouts()
 
 func onLevelUIReplayPressed() -> void:
 	if not levelUI:
@@ -2294,16 +2357,109 @@ func makeMaterial(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 	return material
 
 func applyShadowSettings() -> void:
+	applyPerformanceProfile()
+
+func applyPerformanceProfile() -> void:
+	var webProfile: bool = isWebProfileActive()
+	var q: int = GraphicsQuality.qualityLevel
+	var vp: Viewport = get_viewport()
 	GraphicsQuality.applyRenderingQuality()
+	GraphicsQuality.applyAntialiasing(vp)
 	var light: DirectionalLight3D = $BasicOBJ_Group/DirectionalLight3D
 	if light:
 		light.light_color = Color("fff4e0")
 		light.light_energy = 1.05
 		light.rotation_degrees = Vector3(-50.0, -34.0, 0.0)
-		light.shadow_enabled = GraphicsQuality.shadowsEnabled
-		light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		light.directional_shadow_blend_splits = true
-		light.directional_shadow_max_distance = 75.0
+	if webProfile:
+		if q <= 0:
+			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD)
+			if light:
+				light.shadow_enabled = false
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+				light.directional_shadow_blend_splits = false
+				light.directional_shadow_max_distance = 44.0
+			if environment:
+				environment.glow_enabled = false
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if vp:
+				vp.scaling_3d_scale = 0.80
+			if camera:
+				camera.far = 165.0
+			if is_instance_valid(playerLight):
+				playerLight.visible = false
+			if mvDirection != null:
+				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
+				mvDirection.set("webSmartPostEnabled", true)
+				mvDirection.set("webMinimalPostEnabled", true)
+		elif q == 1:
+			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
+			if light:
+				light.shadow_enabled = GraphicsQuality.shadowsEnabled
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+				light.directional_shadow_blend_splits = false
+				light.directional_shadow_max_distance = 52.0
+			if environment:
+				environment.glow_enabled = false
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			if vp:
+				vp.scaling_3d_scale = 1.0
+			if camera:
+				camera.far = 210.0
+			if is_instance_valid(playerLight):
+				playerLight.visible = true
+			if mvDirection != null:
+				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
+				mvDirection.set("webSmartPostEnabled", true)
+				mvDirection.set("webMinimalPostEnabled", false)
+		else:
+			RenderingServer.directional_shadow_atlas_set_size(2048, true)
+			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+			if light:
+				light.shadow_enabled = GraphicsQuality.shadowsEnabled
+				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				light.directional_shadow_blend_splits = false
+				light.directional_shadow_max_distance = 70.0
+			if environment:
+				environment.glow_enabled = GraphicsQuality.postProcessEnabled
+				environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+			if vp:
+				vp.scaling_3d_scale = 1.0
+			if camera:
+				camera.far = 260.0
+			if is_instance_valid(playerLight):
+				playerLight.visible = true
+			if mvDirection != null:
+				mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
+				mvDirection.set("webSmartPostEnabled", false)
+				mvDirection.set("webMinimalPostEnabled", false)
+	else:
+		if light:
+			light.shadow_enabled = GraphicsQuality.shadowsEnabled
+			light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			light.directional_shadow_blend_splits = true
+			light.directional_shadow_max_distance = 75.0
+		if environment:
+			environment.glow_enabled = GraphicsQuality.postProcessEnabled
+			environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+		if vp:
+			vp.scaling_3d_scale = 1.0
+		if camera:
+			camera.far = 260.0
+		if is_instance_valid(playerLight):
+			playerLight.visible = true
+		if mvDirection != null:
+			mvDirection.set("postAllowed", GraphicsQuality.postProcessEnabled)
+			mvDirection.set("webSmartPostEnabled", false)
+			mvDirection.set("webMinimalPostEnabled", false)
+	if mvDirection != null and mvDirection.get("postLayer") != null:
+		(mvDirection.get("postLayer") as CanvasLayer).visible = GraphicsQuality.postProcessEnabled
+	if is_instance_valid(mvDirection) and mvDirection.has_method("updateWorld"):
+		if mvDirectionAcceptsRhythm:
+			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+		else:
+			mvDirection.call("updateWorld", songTime, 0.0)
 
 func setupWorld() -> void:
 	loadArtDirection()
@@ -2311,7 +2467,8 @@ func setupWorld() -> void:
 	skyMaterial.shader = SKY_SHADER
 	var skyResource: Sky = Sky.new()
 	skyResource.sky_material = skyMaterial
-	skyResource.radiance_size = Sky.RADIANCE_SIZE_64
+	skyResource.process_mode = Sky.PROCESS_MODE_REALTIME
+	skyResource.radiance_size = Sky.RADIANCE_SIZE_32
 
 	environment = Environment.new()
 	environment.background_mode = Environment.BG_SKY
@@ -2423,8 +2580,7 @@ func setupWorld() -> void:
 	add_child(mvDirection)
 	mvDirection.build(self, mvData)
 	mvDirectionAcceptsRhythm = methodMaxArgs(mvDirection, "updateWorld") >= 3
-	if mvDirection.get("postLayer") != null:
-		(mvDirection.get("postLayer") as CanvasLayer).visible = GraphicsQuality.postProcessEnabled
+	applyPerformanceProfile()
 	loadVocalAnalysis()
 
 func methodMaxArgs(targetObj: Object, methodName: String) -> int:
@@ -2987,6 +3143,10 @@ func buildRoute() -> void:
 	add_child(mvStory)
 	mvStory.build(self, mvData)
 	mvStoryAcceptsRhythm = methodMaxArgs(mvStory, "updateWorld") >= 5
+	if is_instance_valid(mvGameplay) and mvGameplay.get("eraseStage") != null:
+		var erStage: Node = mvGameplay.get("eraseStage") as Node
+		if is_instance_valid(erStage) and erStage.has_method("ensureMouthCaches"):
+			erStage.call("ensureMouthCaches")
 
 	mvArchitecture = load("res://Levels/WorldExecuteMe/MVArchitecture.gd").new()
 	mvArchitecture.process_mode = Node.PROCESS_MODE_PAUSABLE

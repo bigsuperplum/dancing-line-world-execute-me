@@ -42,6 +42,10 @@ float skyWindow(float t0, float t1, float t2, float t3) {
 
 void sky() {
 	vec3 dir = normalize(EYEDIR);
+	if (AT_CUBEMAP_PASS) {
+		vec3 cubemapTop = mix(horizonColor, zenithColor, smoothstep(0.0, 0.8, max(dir.y, 0.0)));
+		COLOR = max(mix(nadirColor, cubemapTop, smoothstep(-0.35, 0.15, dir.y)) * skyExposure, vec3(0.0));
+	} else {
 	float depth = clamp(-dir.y, 0.0, 1.0);
 	vec2 ray = dir.xz / max(0.62, 1.0 - dir.y);
 	vec2 lens = SCREEN_UV;
@@ -239,4 +243,5 @@ void sky() {
 		skyOut = mix(skyOut, fogHorizonColor, horizonBand * fogHorizonBlend);
 	}
 	COLOR = skyOut;
+	}
 }

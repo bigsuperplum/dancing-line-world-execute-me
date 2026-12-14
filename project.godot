@@ -29,6 +29,7 @@ window/size/window_width_override=1280
 window/size/window_height_override=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/dpi/allow_hidpi.web=false
 
 [input]
 
@@ -50,6 +51,7 @@ turn={
 [physics]
 
 3d/run_on_separate_thread=true
+3d/run_on_separate_thread.web=false
 3d/physics_engine="Jolt Physics"
 3d/default_gravity=9.81
 
@@ -58,6 +60,9 @@ turn={
 renderer/rendering_method="mobile"
 renderer/rendering_method.web="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
+lights_and_shadows/directional_shadow/size.web=1024
+lights_and_shadows/directional_shadow/16_bits.web=true
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality.web=1
 anti_aliasing/quality/msaa_3d=2
 anti_aliasing/quality/msaa_3d.web=0
-occlusion_culling/use_occlusion_culling=true
+occlusion_culling/use_occlusion_culling=false

@@ -1981,29 +1981,33 @@ func updateWorld(time: float) -> void:
 		if previous > -99.0 and ((previous<=window.x and time<=window.x) or (previous>=window.y and time>=window.y)):
 			continue
 		clips[i].call(smoothstep(window.x,window.y,time))
+	var prevTime: float = previous
 	updateStormCubes(time)
 	updatePieceOverlayTiles(time)
 	updateEraArchitecture(time)
 	updateCloudVeilSlabs(time)
 	updateSimBuildings(time)
 	previous = time
-	var press: float = deck.turnAt(0)
-	var current: float = time-press if press>=0.0 else -1.0
-	power.scale = Vector3.ONE*lerpf(0.51,1.0,smoothstep(-0.08,0.14,current))
-	for i: int in range(springs.size()):
-		var side: float = 1.0 if i==1 else -1.0
-		springs[i].position.x=startBranch.x+side*0.71*(1.0-smoothstep(0.0,0.111,current))
-	for i: int in range(ripples.size()):
-		ripples[i].visible = current>=0.09+(i%4)*0.067
-	for i: int in range(keys.size()):
-		var hit: float = deck.hitAt(notes[i])
-		var age: float = time-hit if hit>=0.0 else -1.0
-		keys[i].position.y = keyHeight+0.28*(1.0-smoothstep(-0.005,0.055,age)+smoothstep(0.069,0.23,age))
-	var pressure: float = smoothstep(69.37,69.48,time)*(1.0-smoothstep(69.56,69.84,time))
-	keyCap.position.y = middle(69.47).y-0.073+0.114*(smoothstep(67.78,68.33,time)-pressure)
-	enter.position.y = middle(69.47).y+0.008-0.002*pressure
-	enter.scale = Vector3(1.0-0.12*pressure,0.03,1.0-0.12*pressure)
-	if is_instance_valid(sundialClock):
+	if time <= 4.5 or prevTime <= 4.5 or prevTime < -99.0:
+		var press: float = deck.turnAt(0)
+		var current: float = time-press if press>=0.0 else -1.0
+		power.scale = Vector3.ONE*lerpf(0.51,1.0,smoothstep(-0.08,0.14,current))
+		for i: int in range(springs.size()):
+			var side: float = 1.0 if i==1 else -1.0
+			springs[i].position.x=startBranch.x+side*0.71*(1.0-smoothstep(0.0,0.111,current))
+		for i: int in range(ripples.size()):
+			ripples[i].visible = current>=0.09+(i%4)*0.067
+	if (time >= 56.5 and time <= 71.0) or (prevTime >= 56.5 and prevTime <= 71.0) or prevTime < -99.0:
+		for i: int in range(keys.size()):
+			var hit: float = deck.hitAt(notes[i])
+			var age: float = time-hit if hit>=0.0 else -1.0
+			keys[i].position.y = keyHeight+0.28*(1.0-smoothstep(-0.005,0.055,age)+smoothstep(0.069,0.23,age))
+	if (time >= 67.2 and time <= 71.0) or (prevTime >= 67.2 and prevTime <= 71.0) or prevTime < -99.0:
+		var pressure: float = smoothstep(69.37,69.48,time)*(1.0-smoothstep(69.56,69.84,time))
+		keyCap.position.y = middle(69.47).y-0.073+0.114*(smoothstep(67.78,68.33,time)-pressure)
+		enter.position.y = middle(69.47).y+0.008-0.002*pressure
+		enter.scale = Vector3(1.0-0.12*pressure,0.03,1.0-0.12*pressure)
+	if is_instance_valid(sundialClock) and ((time >= 84.0 and time <= 104.0) or (prevTime >= 84.0 and prevTime <= 104.0) or prevTime < -99.0):
 		sundialClock.updateWorld(time)
 	updateFmPillars(time)
 	star.visible = (time>55.20 and time<73.48) or (time>85.61 and time<101.38)
@@ -2190,6 +2194,9 @@ func updateCloudVeilSlabs(time: float) -> void:
 
 func updateSimBuildings(time: float) -> void:
 	if simBuildings.is_empty():
+		return
+	var inRange: bool = (time >= 8.0 and time <= 28.0) or (previous >= 8.0 and previous <= 28.0) or previous < -99.0
+	if not inRange:
 		return
 	for entry: Dictionary in simBuildings:
 		var frame: MeshInstance3D = entry["frame"] as MeshInstance3D

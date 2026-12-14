@@ -24,10 +24,18 @@ var roadSpeed: float = 9.899495
 var tilesMM: MultiMeshInstance3D
 var tileMat: ShaderMaterial
 var tilesData: Array[Dictionary] = []
+var tilesTriggerT: PackedFloat32Array = PackedFloat32Array()
+var tilesState: PackedFloat32Array = PackedFloat32Array()
+var tilesMouth: PackedVector3Array = PackedVector3Array()
+var tilesMouthCached: bool = false
 
 var blocksMM: MultiMeshInstance3D
 var blockMat: ShaderMaterial
 var blocksData: Array[Dictionary] = []
+var blocksTriggerT: PackedFloat32Array = PackedFloat32Array()
+var blocksState: PackedFloat32Array = PackedFloat32Array()
+var blocksMouth: PackedVector3Array = PackedVector3Array()
+var blocksMouthCached: bool = false
 
 var waveView: MeshInstance3D
 var waveMat: ShaderMaterial
@@ -40,6 +48,11 @@ var milestone60CutMats: Array[ShaderMaterial] = []
 var milestone60VoxelsMM: MultiMeshInstance3D
 var milestone60VoxelMat: ShaderMaterial
 var milestone60VoxelsData: Array[Dictionary] = []
+var m60TriggerT: PackedFloat32Array = PackedFloat32Array()
+var m60State: PackedFloat32Array = PackedFloat32Array()
+var m60Mouth: PackedVector3Array = PackedVector3Array()
+var m60MouthCached: bool = false
+var m60OutsideSettled: bool = false
 var milestone60MinT: float = 122.90
 var milestone60MaxT: float = 123.36
 var milestone60MaxCutT: float = 123.45
@@ -522,9 +535,14 @@ func buildDataPlaneMeshes() -> void:
 		mmT.use_custom_data = true
 		mmT.mesh = buildUnitSlabMesh()
 		mmT.instance_count = tilesData.size()
+		tilesTriggerT.resize(tilesData.size())
+		tilesState.resize(tilesData.size())
 		for idx: int in range(tilesData.size()):
 			var d: Dictionary = tilesData[idx]
 			var sz: Vector3 = d["size"] as Vector3
+			d["lastState"] = 0.0
+			tilesTriggerT[idx] = float(d["triggerT"])
+			tilesState[idx] = 0.0
 			mmT.set_instance_transform(idx, Transform3D(ROAD_BASIS * Basis.from_scale(sz), d["pos"] as Vector3))
 			mmT.set_instance_color(idx, Color(clampf(sz.x * 0.5, 0.01, 1.0), clampf(sz.z * 0.5, 0.01, 1.0), clampf((float(d["tileT"]) - 119.0) / 8.0, 0.0, 1.0), float(d["outerFlag"])))
 			mmT.set_instance_custom_data(idx, Color(float(d["gridX"]), float(d["gridY"]), 0.0, 0.0))
@@ -543,9 +561,14 @@ func buildDataPlaneMeshes() -> void:
 		mmB.use_custom_data = true
 		mmB.mesh = buildUnitBlockMesh()
 		mmB.instance_count = blocksData.size()
+		blocksTriggerT.resize(blocksData.size())
+		blocksState.resize(blocksData.size())
 		for idx: int in range(blocksData.size()):
 			var b: Dictionary = blocksData[idx]
 			var sz: Vector3 = b["size"] as Vector3
+			b["lastState"] = 0.0
+			blocksTriggerT[idx] = float(b["triggerT"])
+			blocksState[idx] = 0.0
 			mmB.set_instance_transform(idx, Transform3D(ROAD_BASIS * Basis.from_scale(sz), b["pos"] as Vector3))
 			mmB.set_instance_color(idx, b["color"] as Color)
 			mmB.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
@@ -1079,9 +1102,14 @@ func ensureMilestone60Cached() -> bool:
 		mmV.use_custom_data = true
 		mmV.mesh = buildUnitCenteredCubeMesh()
 		mmV.instance_count = milestone60VoxelsData.size()
+		m60TriggerT.resize(milestone60VoxelsData.size())
+		m60State.resize(milestone60VoxelsData.size())
 		var hiddenXf: Transform3D = Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, milestone60BaseDeckY - 40.0, 0.0))
 		for idx: int in range(milestone60VoxelsData.size()):
 			var vd: Dictionary = milestone60VoxelsData[idx]
+			vd["lastState"] = 0.0
+			m60TriggerT[idx] = float(vd["triggerT"])
+			m60State[idx] = 0.0
 			mmV.set_instance_transform(idx, hiddenXf)
 			mmV.set_instance_color(idx, vd["color"] as Color)
 			mmV.set_instance_custom_data(idx, Color(0.0, 0.0, float(vd["metallic"]), float(vd["roughness"])))
@@ -1148,7 +1176,31 @@ func computeMilestone60VoxelState(vd: Dictionary, age: float, mouthPos: Vector3)
 		"state": 1.0 + age,
 	}
 
+func ensureMouthCaches() -> void:
+	if not is_instance_valid(storyRef) and is_instance_valid(level) and level.get("mvStory") != null:
+		storyRef = level.get("mvStory") as Node3D
+	if not is_instance_valid(storyRef):
+		return
+	if not tilesMouthCached and not tilesData.is_empty():
+		tilesMouth.resize(tilesData.size())
+		for i: int in range(tilesData.size()):
+			tilesMouth[i] = resolveTrashMouthAt(tilesTriggerT[i] + ERASE_DURATION) if bool(tilesData[i]["toTrash"]) else Vector3.ZERO
+		tilesMouthCached = true
+	if not blocksMouthCached and not blocksData.is_empty():
+		blocksMouth.resize(blocksData.size())
+		for i: int in range(blocksData.size()):
+			blocksMouth[i] = resolveTrashMouthAt(blocksTriggerT[i] + ERASE_DURATION) if bool(blocksData[i]["toTrash"]) else Vector3.ZERO
+		blocksMouthCached = true
+	if not m60MouthCached and not milestone60VoxelsData.is_empty():
+		m60Mouth.resize(milestone60VoxelsData.size())
+		for i: int in range(milestone60VoxelsData.size()):
+			m60Mouth[i] = resolveTrashMouthAt(m60TriggerT[i] + M60_FLY_DURATION)
+		m60MouthCached = true
+
 func updateMilestone60Erase(time: float) -> void:
+	var inWindow: bool = time >= ACTIVE_MIN_TIME and time <= ACTIVE_MAX_TIME
+	if not inWindow and m60OutsideSettled and milestone60Cached:
+		return
 	if not ensureMilestone60Cached():
 		return
 	# Lock 60% monolith & text disintegration 1:1 to the exact ground erase wavefront (stationary & upright).
@@ -1163,21 +1215,33 @@ func updateMilestone60Erase(time: float) -> void:
 		cutMat.set_shader_parameter(&"songTime", time)
 
 	if not is_instance_valid(milestone60VoxelsMM):
+		m60OutsideSettled = not inWindow
 		return
+	if inWindow:
+		ensureMouthCaches()
+		m60OutsideSettled = false
 	var mmV: MultiMesh = milestone60VoxelsMM.multimesh
-	var inWindow: bool = time >= ACTIVE_MIN_TIME and time <= ACTIVE_MAX_TIME
-	for idx: int in range(milestone60VoxelsData.size()):
-		var vd: Dictionary = milestone60VoxelsData[idx]
-		var trigT: float = float(vd["triggerT"])
+	var vCount: int = m60TriggerT.size()
+	for idx: int in range(vCount):
+		var trigT: float = m60TriggerT[idx]
 		var age: float = (time - trigT) if inWindow else -1.0
-		var bucketState: float = 0.0 if age <= 0.0 else (2.0 if age >= M60_FLY_DURATION else 1.0 + age)
-		if bucketState != 1.0 and absf(bucketState - float(vd["lastState"])) < 0.0001 and (bucketState == 0.0 or bucketState == 2.0):
-			continue
-		var mouthAtArrival: Vector3 = resolveTrashMouthAt(trigT + M60_FLY_DURATION) if age > 0.0 and age < M60_FLY_DURATION else Vector3.ZERO
+		var prevSt: float = m60State[idx]
+		if age <= 0.0:
+			if prevSt == 0.0:
+				continue
+		elif age >= M60_FLY_DURATION:
+			if prevSt == 2.0:
+				continue
+		var vd: Dictionary = milestone60VoxelsData[idx]
+		var mouthAtArrival: Vector3 = (m60Mouth[idx] if m60MouthCached else resolveTrashMouthAt(trigT + M60_FLY_DURATION)) if (age > 0.0 and age < M60_FLY_DURATION) else Vector3.ZERO
 		var res: Dictionary = computeMilestone60VoxelState(vd, age, mouthAtArrival)
-		vd["lastState"] = float(res["state"])
+		var newSt: float = float(res["state"])
+		m60State[idx] = newSt
+		vd["lastState"] = newSt
 		mmV.set_instance_transform(idx, res["xf"] as Transform3D)
 		mmV.set_instance_custom_data(idx, Color(float(res["flash"]), float(res["fly"]), float(vd["metallic"]), float(vd["roughness"])))
+	if not inWindow:
+		m60OutsideSettled = true
 
 func updateWorld(time: float, beat: float) -> void:
 	updateMilestone60Erase(time)
@@ -1186,6 +1250,7 @@ func updateWorld(time: float, beat: float) -> void:
 		visible = active
 	if not active:
 		return
+	ensureMouthCaches()
 	if is_instance_valid(tileMat):
 		tileMat.set_shader_parameter("songTime", time)
 		tileMat.set_shader_parameter("beat", beat)
@@ -1208,40 +1273,54 @@ func updateWorld(time: float, beat: float) -> void:
 
 	if is_instance_valid(tilesMM):
 		var mmT: MultiMesh = tilesMM.multimesh
-		for idx: int in range(tilesData.size()):
-			var d: Dictionary = tilesData[idx]
-			var trigT: float = float(d["triggerT"])
+		var tCount: int = tilesTriggerT.size()
+		for idx: int in range(tCount):
+			var trigT: float = tilesTriggerT[idx]
 			var age: float = time - trigT
-			var bucketState: float = 0.0 if age <= 0.0 else (2.0 if age >= ERASE_DURATION else 1.0 + age)
-			if bucketState != 1.0 and absf(bucketState - float(d["lastState"])) < 0.0001 and (bucketState == 0.0 or bucketState == 2.0):
-				continue
-			var mouthAtArrival: Vector3 = resolveTrashMouthAt(trigT + ERASE_DURATION) if bool(d["toTrash"]) else Vector3.ZERO
+			var prevSt: float = tilesState[idx]
+			if age <= 0.0:
+				if prevSt == 0.0:
+					continue
+			elif age >= ERASE_DURATION:
+				if prevSt == 2.0:
+					continue
+			var d: Dictionary = tilesData[idx]
+			var mouthAtArrival: Vector3 = (tilesMouth[idx] if tilesMouthCached else (resolveTrashMouthAt(trigT + ERASE_DURATION) if bool(d["toTrash"]) else Vector3.ZERO))
 			var res: Dictionary = computeErasedTransform(
 				d["pos"] as Vector3, d["size"] as Vector3, age,
 				int(d["side"]), bool(d["toTrash"]), float(d["maxOut"]),
 				float(d["tileT"]), float(d["deckY"]),
 				float(d["hA"]), float(d["hB"]), float(d["hC"]), mouthAtArrival
 			)
-			d["lastState"] = float(res["state"])
+			var newSt: float = float(res["state"])
+			tilesState[idx] = newSt
+			d["lastState"] = newSt
 			mmT.set_instance_transform(idx, res["xf"] as Transform3D)
 			mmT.set_instance_custom_data(idx, Color(float(d["gridX"]), float(d["gridY"]), float(res["flash"]), float(res["erase"])))
 
 	if is_instance_valid(blocksMM):
 		var mmB: MultiMesh = blocksMM.multimesh
-		for idx: int in range(blocksData.size()):
-			var b: Dictionary = blocksData[idx]
-			var trigB: float = float(b["triggerT"])
+		var bCount: int = blocksTriggerT.size()
+		for idx: int in range(bCount):
+			var trigB: float = blocksTriggerT[idx]
 			var ageB: float = time - trigB
-			var bucketStateB: float = 0.0 if ageB <= 0.0 else (2.0 if ageB >= ERASE_DURATION else 1.0 + ageB)
-			if bucketStateB != 1.0 and absf(bucketStateB - float(b["lastState"])) < 0.0001 and (bucketStateB == 0.0 or bucketStateB == 2.0):
-				continue
-			var mouthAtArrivalB: Vector3 = resolveTrashMouthAt(trigB + ERASE_DURATION) if bool(b["toTrash"]) else Vector3.ZERO
+			var prevStB: float = blocksState[idx]
+			if ageB <= 0.0:
+				if prevStB == 0.0:
+					continue
+			elif ageB >= ERASE_DURATION:
+				if prevStB == 2.0:
+					continue
+			var b: Dictionary = blocksData[idx]
+			var mouthAtArrivalB: Vector3 = (blocksMouth[idx] if blocksMouthCached else (resolveTrashMouthAt(trigB + ERASE_DURATION) if bool(b["toTrash"]) else Vector3.ZERO))
 			var resB: Dictionary = computeErasedTransform(
 				b["pos"] as Vector3, b["size"] as Vector3, ageB,
 				int(b["side"]), bool(b["toTrash"]), float(b["maxOut"]),
 				float(b["tileT"]), float(b["deckY"]),
 				float(b["hA"]), float(b["hB"]), float(b["hC"]), mouthAtArrivalB
 			)
-			b["lastState"] = float(resB["state"])
+			var newStB: float = float(resB["state"])
+			blocksState[idx] = newStB
+			b["lastState"] = newStB
 			mmB.set_instance_transform(idx, resB["xf"] as Transform3D)
 			mmB.set_instance_custom_data(idx, Color(0.0, 0.0, float(resB["flash"]), float(resB["erase"])))

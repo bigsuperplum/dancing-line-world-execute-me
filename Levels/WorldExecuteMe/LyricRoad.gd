@@ -878,9 +878,21 @@ func barrier(t: float, side: int, length: float, depth: float, height: float, pa
 
 func moveBarriers(time: float) -> void:
 	for item: Dictionary in mechanisms:
-		var unit: StaticBody3D = item["unit"]
 		var land: float = item["land"]
 		var leave: float = item["release"]
+		var stateKey: float
+		if time <= land - 0.53:
+			stateKey = -1.0
+		elif leave >= 0.0 and time >= leave + 0.5:
+			stateKey = 2.0
+		elif time >= land and (leave < 0.0 or time <= leave):
+			stateKey = 1.0
+		else:
+			stateKey = 3.0 + time
+		if stateKey <= 2.0 and float(item.get("lastState", -9.0)) == stateKey:
+			continue
+		item["lastState"] = stateKey
+		var unit: StaticBody3D = item["unit"]
 		var slideU: float = smoothstep(land-0.53,land,time)
 		var departure: float = smoothstep(leave,leave+0.5,time) if leave >= 0.0 else 0.0
 		var pos: Vector3 = item["base"] + item["delta"] * (1.0 - slideU + departure) - Vector3.UP * (departure*4.2)
@@ -1315,21 +1327,22 @@ func updateCardViews(time: float) -> void:
 		view.position = basePos + SIDE * slideOffset
 		view.basis = Basis(Vector3.UP, yawJitter) if absf(yawJitter) > 0.0001 else Basis.IDENTITY
 
-func syncDecks(time: float) -> void:
+func syncDecks(time: float, includeAux: bool = true) -> void:
 	motionTime = time
 	moveBridges(time)
 	updateFlipSlabs(time)
 	updateC5Chunks(time)
 	updateCardViews(time)
-	updateFadedPillars(time, 0.0)
-	if is_instance_valid(aloneStage):
-		aloneStage.updateWorld(time, 0.0)
-	updateDynamicRails(time, 0.0)
+	if includeAux:
+		updateFadedPillars(time, 0.0)
+		if is_instance_valid(aloneStage):
+			aloneStage.updateWorld(time, 0.0)
+		updateDynamicRails(time, 0.0)
 	dropPlatforms(time)
 	depressKey(time)
 
 func updateWorld(time: float, beat: float) -> void:
-	syncDecks(time)
+	syncDecks(time, false)
 	updateFadedPillars(time, beat)
 	if is_instance_valid(aloneStage):
 		aloneStage.updateWorld(time, beat)

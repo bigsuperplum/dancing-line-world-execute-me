@@ -151,6 +151,25 @@
 				initializing = false;
 				statusOverlay.classList.add('hidden');
 				setTimeout(function () { statusOverlay.style.display = 'none'; }, 300);
+				if (new URLSearchParams(window.location.search).get('fps') === '1') {
+					const badge = document.createElement('div');
+					badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:20;padding:4px 8px;border-radius:6px;background:rgba(8,14,24,0.72);color:#7ef6ff;font:600 12px/1.2 monospace;pointer-events:none;';
+					document.body.appendChild(badge);
+					const canvasEl = document.getElementById('canvas');
+					let frames = 0;
+					let last = performance.now();
+					function tick(now) {
+						frames++;
+						if (now - last >= 500) {
+							const fps = Math.round((frames * 1000) / (now - last));
+							badge.textContent = fps + ' FPS | ' + canvasEl.width + 'x' + canvasEl.height;
+							frames = 0;
+							last = now;
+						}
+						requestAnimationFrame(tick);
+					}
+					requestAnimationFrame(tick);
+				}
 			}, displayFailureNotice);
 		}());
 	</script>
