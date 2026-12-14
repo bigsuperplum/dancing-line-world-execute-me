@@ -249,6 +249,7 @@ var subjectStarts: PackedFloat32Array = PackedFloat32Array()
 var subjectEnds: PackedFloat32Array = PackedFloat32Array()
 var subjectCacheBuilt: bool = false
 var webAudioUnlocked: bool = false
+var webAudioBridge: Variant = null
 var webPrewarmRig: Node3D
 var webPrewarmOmniLight: OmniLight3D
 var webPrewarmFramesLeft: int = 0
@@ -401,13 +402,13 @@ func _ready() -> void:
 	settings.load(GraphicsQuality.SETTINGS_PATH)
 	if isWebProfileActive():
 		var migratedV: int = int(settings.get_value(GraphicsQuality.SECTION, "web_perf_profile_v", 0))
-		if forceWebProfile or migratedV < 4:
+		if forceWebProfile or migratedV < 6:
 			GraphicsQuality.qualityLevel = 1
 			GraphicsQuality.antiAliasLevel = 0
 			GraphicsQuality.shadowsEnabled = true
 			GraphicsQuality.postProcessEnabled = true
 			if not forceWebProfile:
-				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 4)
+				settings.set_value(GraphicsQuality.SECTION, "web_perf_profile_v", 6)
 				settings.set_value(GraphicsQuality.SECTION, "quality_level", GraphicsQuality.qualityLevel)
 				settings.set_value(GraphicsQuality.SECTION, "antialiasing_level", GraphicsQuality.antiAliasLevel)
 				settings.set_value(GraphicsQuality.SECTION, "shadows_enabled", GraphicsQuality.shadowsEnabled)
@@ -2109,7 +2110,7 @@ func onPauseQualityCyclePressed() -> void:
 	var nextLevel: int = (GraphicsQuality.qualityLevel + 1) % 4
 	GraphicsQuality.set_level(nextLevel)
 	if isWebProfileActive():
-		GraphicsQuality.antiAliasLevel = 1 if nextLevel >= 2 else 0
+		GraphicsQuality.antiAliasLevel = 1 if (not isMobileWeb() and nextLevel >= 2) else 0
 		GraphicsQuality.shadowsEnabled = (nextLevel >= 1)
 		GraphicsQuality.postProcessEnabled = true
 	GraphicsQuality.save_settings()
@@ -2427,13 +2428,13 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", true)
 		elif q == 1:
-			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
+			RenderingServer.directional_shadow_atlas_set_size(1024, true)
 			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 				light.directional_shadow_blend_splits = false
-				light.directional_shadow_max_distance = 34.0 if mobileWeb else 52.0
+				light.directional_shadow_max_distance = 36.0 if mobileWeb else 52.0
 			if environment:
 				environment.glow_enabled = false
 				environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
@@ -8497,7 +8498,7 @@ func begin() -> void:
 	player.secondDirection = Vector3(0.0, introYaw, 0.0)
 	player.CreateTail()
 	var offsetSec: float = float(offsetMs) / 1000.0
-	outputLatencySeconds = AudioServer.get_output_latency()
+	outputLatencySeconds = getAudioOutputLatency()
 	introPauseDuration = maxf(0.0, -offsetSec)
 	introAudioStarted = false
 	introGlidedSeconds = 0.0
@@ -8542,10 +8543,49 @@ func discardSoundTrack() -> void:
 			parentNode.remove_child(oldTrack)
 		oldTrack.queue_free()
 
+func getWebAudioBridge() -> Variant:
+	if not OS.has_feature("web"):
+		return null
+	if webAudioBridge == null:
+		webAudioBridge = JavaScriptBridge.get_interface("__wemAudio")
+	return webAudioBridge
+
+func getAudioOutputLatency() -> float:
+	if OS.has_feature("web"):
+		var bridge: Variant = getWebAudioBridge()
+		if bridge != null:
+			var lat: float = float(bridge.getLatency())
+			if is_finite(lat):
+				return clampf(lat, 0.0, 1.2)
+		return clampf(AudioServer.get_output_latency(), 0.0, 1.2)
+	return maxf(0.0, AudioServer.get_output_latency())
+
+func startMusicSyncedToSongTime(targetSongTime: float) -> void:
+	var offsetSec: float = float(offsetMs) / 1000.0
+	var pitchScale: float = player.levelData.timeScale if (is_instance_valid(player) and player.levelData != null) else 1.0
+	var safePitch: float = maxf(pitchScale, 0.001)
+	var desiredAudioPos: float = targetSongTime - offsetSec
+	if desiredAudioPos < 0.0:
+		discardSoundTrack()
+		preAudioSongTime = targetSongTime
+		awaitingDelayedAudio = true
+		maybeStartDelayedAudio(safePitch)
+	else:
+		awaitingDelayedAudio = false
+		preAudioSongTime = 0.0
+		startMusicAt(clampf(desiredAudioPos, 0.0, maxf(0.0, duration - 0.05)), false)
+
 func sampleLiveAudioTime() -> float:
 	if not is_instance_valid(player) or not is_instance_valid(player.SoundTrack):
 		return 0.0
 	var pitch: float = player.SoundTrack.pitch_scale
+	if OS.has_feature("web"):
+		var bridge: Variant = getWebAudioBridge()
+		if bridge != null:
+			var audible: float = float(bridge.getMusicAudibleTime())
+			if is_finite(audible) and audible > -900.0:
+				return audible
+		return player.SoundTrack.get_playback_position() - getAudioOutputLatency() * pitch
 	var mixBefore: float = AudioServer.get_time_since_last_mix()
 	var pos: float = player.SoundTrack.get_playback_position()
 	var mixAfter: float = AudioServer.get_time_since_last_mix()
@@ -8565,7 +8605,8 @@ func maybeStartDelayedAudio(safePitch: float) -> void:
 	if not awaitingDelayedAudio:
 		return
 	var offsetSec: float = float(offsetMs) / 1000.0
-	var mixNow: float = AudioServer.get_time_since_last_mix()
+	var mixNow: float = 0.0 if OS.has_feature("web") else AudioServer.get_time_since_last_mix()
+	outputLatencySeconds = getAudioOutputLatency()
 	var audioTriggerSongTime: float = offsetSec + (mixNow - outputLatencySeconds) * safePitch
 	if preAudioSongTime >= audioTriggerSongTime:
 		var startOvershoot: float = maxf(0.0, preAudioSongTime - audioTriggerSongTime)
@@ -8586,11 +8627,11 @@ func startMusicAt(startSec: float, compensateOutputLatency: bool = true) -> void
 	freshTrack.bus = "Master"
 	freshTrack.pitch_scale = player.levelData.timeScale
 	freshTrack.volume_db = linear_to_db(maxf(player.musicVolume, 0.001))
-	if isWebProfileActive():
+	if OS.has_feature("web"):
 		freshTrack.playback_type = AudioServer.PLAYBACK_TYPE_SAMPLE
 	add_child(freshTrack)
 	player.SoundTrack = freshTrack
-	outputLatencySeconds = AudioServer.get_output_latency()
+	outputLatencySeconds = getAudioOutputLatency()
 	var adjusted: float = maxf(0.0, startSec - outputLatencySeconds) if compensateOutputLatency else maxf(0.0, startSec)
 	freshTrack.play(adjusted)
 	freshTrack.finished.connect(onAudioFinished)
@@ -8677,10 +8718,10 @@ func seekTo(time: float, clearExistingTail: bool = true) -> void:
 		if player.allowCreateTail:
 			player.CreateTail()
 	if running:
-		startMusicAt(time)
+		startMusicSyncedToSongTime(time)
 	elif player.SoundTrack:
-		player.SoundTrack.seek(time)
-		outputLatencySeconds = AudioServer.get_output_latency()
+		player.SoundTrack.seek(maxf(0.0, time - float(offsetMs) / 1000.0))
+		outputLatencySeconds = getAudioOutputLatency()
 
 func onRevive() -> void:
 	if suppressReviveCallback:
@@ -8794,7 +8835,8 @@ func resumeFromRevive() -> void:
 	if not automatic and not isNonDesktopPlatform():
 		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 	syncTouchPauseButtonVisibility()
-	startMusicAt(reviveSongTime)
+	unlockWebAudioOnGesture()
+	startMusicSyncedToSongTime(reviveSongTime)
 
 func getSongTime() -> float:
 	if paused or awaitingReviveStart or (demoModeActive and (demoPaused or demoScrubbing or demoAtEnd)):
@@ -8852,7 +8894,15 @@ func updateWebPerfTelemetry(delta: float) -> void:
 	var procMs: float = Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 	var physMs: float = Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0
 	var dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
-	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.0f q:%d" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel]
+	var audible: float = -1.0
+	var driftStr: String = ""
+	var bridge: Variant = getWebAudioBridge()
+	if bridge != null:
+		audible = float(bridge.getMusicAudibleTime())
+	if audible > -900.0:
+		var driftMs: int = roundi((songTime - (audible + float(offsetMs) / 1000.0)) * 1000.0)
+		driftStr = " a:%.2f d:%+dms" % [audible, driftMs]
+	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.2f q:%d%s" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel, driftStr]
 	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
 
 func _process(delta: float) -> void:
@@ -8863,8 +8913,8 @@ func _process(delta: float) -> void:
 		if webPrewarmFramesLeft <= 0:
 			finishWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
-	updateWebPerfTelemetry(delta)
 	if paused:
+		updateWebPerfTelemetry(delta)
 		return
 	if counting:
 		countdown -= delta
@@ -8880,7 +8930,9 @@ func _process(delta: float) -> void:
 			var pitchScale: float = player.levelData.timeScale if (is_instance_valid(player) and player.levelData != null) else 1.0
 			var safePitch: float = maxf(pitchScale, 0.001)
 			var audioTargetElapsed: float = INTRO_SECONDS + maxf(0.0, offsetSec)
-			var mixNow: float = AudioServer.get_time_since_last_mix()
+			var mixNow: float = 0.0 if OS.has_feature("web") else AudioServer.get_time_since_last_mix()
+			if not introAudioStarted:
+				outputLatencySeconds = getAudioOutputLatency()
 			var audioTriggerElapsed: float = audioTargetElapsed + mixNow - outputLatencySeconds / safePitch
 			if not introAudioStarted and introElapsed >= audioTriggerElapsed:
 				var startOvershoot: float = maxf(0.0, (introElapsed - audioTriggerElapsed) * safePitch)
@@ -8903,7 +8955,7 @@ func _process(delta: float) -> void:
 				if audioSongTime >= 0.0:
 					reachedGate = true
 					gateOvershoot = audioSongTime
-				elif isWebProfileActive() and introElapsed >= totalIntroDuration + 0.035:
+				elif OS.has_feature("web") and introElapsed >= totalIntroDuration + maxf(0.35, outputLatencySeconds + 0.25):
 					reachedGate = true
 					gateOvershoot = 0.0
 			else:
@@ -8975,6 +9027,7 @@ func _process(delta: float) -> void:
 				else:
 					complete()
 
+	updateWebPerfTelemetry(delta)
 	if not running and not counting and not demoModeActive and not endingSequenceActive and not awaitingReviveStart and not isChartStudioOpen() and isStartPageVisible() and webPrewarmFramesLeft <= 0 and songTime <= 0.0001:
 		if idleStartPageSnapped:
 			return
@@ -9279,6 +9332,11 @@ func togglePause() -> void:
 		audioEndTick += Time.get_ticks_usec() - pauseTick
 	get_tree().paused = paused
 	if player.SoundTrack:
+		if OS.has_feature("web"):
+			var audioBridge: Variant = getWebAudioBridge()
+			if audioBridge != null:
+				var exactPauseOff: float = -1.0 if introActive else maxf(0.0, songTime - float(offsetMs) / 1000.0)
+				audioBridge.syncMusicPause(paused, exactPauseOff)
 		player.SoundTrack.stream_paused = paused
 	if paused:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -10509,7 +10567,8 @@ func scrubDemoTo(targetSec: float, resumePlayback: bool = false) -> void:
 		running = true
 		player.freeze = false
 		LevelManager.GameState = LevelManager.GameStatus.Playing
-		startMusicAt(clamped)
+		unlockWebAudioOnGesture()
+		startMusicSyncedToSongTime(clamped)
 	else:
 		running = false
 		player.freeze = true

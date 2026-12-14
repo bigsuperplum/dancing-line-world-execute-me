@@ -58,6 +58,10 @@ if (-not $SkipWeb) {
     & $engine --headless --audio-driver Dummy --path $projectRoot --export-release 'Web' $htmlPath
     if ($LASTEXITCODE -ne 0) { throw "Web export failed with code $LASTEXITCODE" }
 
+    Write-Host 'Patching Web Audio runtime (zero-copy buffer + live AudioContext clock)...'
+    & python (Join-Path $PSScriptRoot 'patch_web_audio.py') (Join-Path $webDir 'index.js')
+    if ($LASTEXITCODE -ne 0) { throw "patch_web_audio.py failed with code $LASTEXITCODE" }
+
     Copy-Item -LiteralPath (Join-Path $projectRoot 'web\robots.txt') -Destination (Join-Path $webDir 'robots.txt') -Force
     $webMb = [Math]::Round(((Get-ChildItem -LiteralPath $webDir -File | Measure-Object -Property Length -Sum).Sum) / 1MB, 2)
     Write-Host "WEB_RELEASE_OK dir=$webDir total_mb=$webMb"

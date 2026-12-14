@@ -80,9 +80,11 @@ void sky() {
 	vec3 nightSpark = mix(vec3(1.0,0.79,0.54),vec3(0.58,0.86,1.0),coldSolitude);
 	spark = mix(spark,nightSpark,night);
 	vec2 field = ray * 3.1 + vec2(scroll * 0.42, -scroll * 0.3);
-	float haze = webFastSky > 0.5
-		? (mist(field) * 0.64 + mist(field * 2.55 + vec2(0.0, scroll)) * 0.36)
-		: (mist(field) * 0.55 + mist(field * 2.47 + vec2(0.0,scroll)) * 0.32 + mist(field * 5.3) * 0.13);
+	float haze = webFastSky > 1.5
+		? mist(field)
+		: (webFastSky > 0.5
+			? (mist(field) * 0.64 + mist(field * 2.55 + vec2(0.0, scroll)) * 0.36)
+			: (mist(field) * 0.55 + mist(field * 2.47 + vec2(0.0,scroll)) * 0.32 + mist(field * 5.3) * 0.13));
 	float lightX = mix(0.23,0.78,0.5 + 0.5 * sin(t * 0.089));
 	float sweep = lens.y - 0.24 + (lens.x - lightX) * 0.34 - 0.11 * sin(ray.x * 6.0 + t * 0.10);
 	float halo = exp(-abs(sweep) * 4.5);
