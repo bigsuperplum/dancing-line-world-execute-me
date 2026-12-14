@@ -1,0 +1,220 @@
+{
+  "format_version": 1,
+  "timing_source": "Measured English CTC word intervals; editorial visual windows, not new rhythm notes or listening-verified lyric timing",
+  "cues": [
+    {
+      "id": "power",
+      "type": "power",
+      "start_seconds": 0.2,
+      "end_seconds": 4.4,
+      "side": -1,
+      "word_ids": [
+        0,
+        3
+      ],
+      "meaning": "A dark circuit receives power and the world wakes up"
+    },
+    {
+      "id": "initialization",
+      "type": "data",
+      "start_seconds": 10.222,
+      "end_seconds": 14.4,
+      "side": 1,
+      "word_ids": [
+        24,
+        28
+      ],
+      "meaning": "Data blocks assemble into a new world"
+    },
+    {
+      "id": "dimension",
+      "type": "axes",
+      "start_seconds": 30.4,
+      "end_seconds": 34.0,
+      "side": -1,
+      "word_ids": [
+        47
+      ],
+      "meaning": "Three axes and points give form to a dimension"
+    },
+    {
+      "id": "circle",
+      "type": "circle",
+      "start_seconds": 34.382,
+      "end_seconds": 37.6,
+      "side": 1,
+      "word_ids": [
+        51,
+        58
+      ],
+      "meaning": "An illuminated circumference and tangent frame a circular plaza"
+    },
+    {
+      "id": "sine-wave",
+      "type": "wave",
+      "start_seconds": 38.442,
+      "end_seconds": 41.1,
+      "side": -1,
+      "word_ids": [
+        63,
+        71
+      ],
+      "meaning": "A sine ribbon travels across a field of signal posts"
+    },
+    {
+      "id": "infinity",
+      "type": "infinity",
+      "start_seconds": 41.622,
+      "end_seconds": 45.0,
+      "side": 1,
+      "word_ids": [
+        75,
+        81
+      ],
+      "meaning": "A figure-eight loop stretches beyond its paired pillars"
+    },
+    {
+      "id": "unite",
+      "type": "unite",
+      "start_seconds": 56.562,
+      "end_seconds": 60.6,
+      "side": 1,
+      "word_ids": [
+        109,
+        111
+      ],
+      "meaning": "Two light strands converge into one suspended bridge"
+    },
+    {
+      "id": "living-objects",
+      "type": "garden",
+      "start_seconds": 75.102,
+      "end_seconds": 84.8,
+      "side": -1,
+      "word_ids": [
+        147,
+        155,
+        156,
+        166
+      ],
+      "meaning": "Eggplant, tomato and a small cat appear as a playful object garden"
+    },
+    {
+      "id": "proof-of-existence",
+      "type": "axes",
+      "start_seconds": 86.402,
+      "end_seconds": 89.4,
+      "side": 1,
+      "word_ids": [
+        178,
+        185
+      ],
+      "meaning": "A tiny light becomes the centre of a large geometric monument"
+    },
+    {
+      "id": "vibrations",
+      "type": "wave",
+      "start_seconds": 106.422,
+      "end_seconds": 111.0,
+      "side": 1,
+      "word_ids": [
+        222
+      ],
+      "meaning": "A wave moves between paired resonators"
+    },
+    {
+      "id": "isolation",
+      "type": "isolation",
+      "start_seconds": 113.862,
+      "end_seconds": 118.8,
+      "side": -1,
+      "word_ids": [
+        237,
+        249
+      ],
+      "meaning": "Repeated paired lights extinguish, leaving one light inside an open cage"
+    },
+    {
+      "id": "fragments",
+      "type": "fragments",
+      "start_seconds": 121.622,
+      "end_seconds": 128.6,
+      "side": 1,
+      "word_ids": [
+        260,
+        268
+      ],
+      "meaning": "A coherent cube separates into floating fragments"
+    },
+    {
+      "id": "execution-count",
+      "type": "execution",
+      "start_seconds": 159.010,
+      "end_seconds": 162.720,
+      "side": 0,
+      "word_ids": [
+        278,
+        279,
+        280,
+        281,
+        282,
+        283,
+        284,
+        285,
+        286
+      ],
+      "meaning": "Sequential center-axis countdown portals illuminate at the audited multilingual vocal onsets (159.010–161.750s), culminating in EXECUTION",
+      "sequence_word_ids": [
+        280,
+        281,
+        282,
+        283,
+        284,
+        285
+      ]
+    },
+    {
+      "id": "execution-loop",
+      "type": "execution",
+      "start_seconds": 164.382,
+      "end_seconds": 174.1,
+      "side": 0,
+      "word_ids": [
+        294,
+        300,
+        311
+      ],
+      "meaning": "The execution gates return as a repeated loop",
+      "sequence_word_ids": [
+        294,
+        300,
+        311
+      ]
+    },
+    {
+      "id": "love-expression",
+      "type": "heart",
+      "start_seconds": 181.722,
+      "end_seconds": 191.8,
+      "side": -1,
+      "word_ids": [
+        325,
+        332,
+        337,
+        344
+      ],
+      "meaning": "Separated lines combine into a heart-shaped mathematical construction"
+    },
+    {
+      "id": "final-execution",
+      "type": "heart",
+      "start_seconds": 205.8,
+      "end_seconds": 212.362,
+      "side": 1,
+      "word_ids": [
+        348
+      ],
+      "meaning": "The last command reaches a quiet heart of light"
+    }
+  ]
+}

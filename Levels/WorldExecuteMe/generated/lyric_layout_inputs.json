@@ -1,0 +1,17 @@
+{
+	"data": {
+		"res://Levels/WorldExecuteMe/art_direction.json": "2fe8c0559104955937375ca46fe6341ab806a5118c752793d0db56ad9c684e23",
+		"res://Levels/WorldExecuteMe/chart.json": "31a4ee9c622fe4042f1d3660aef4c60f200a0d4faac5eace1497c48232112ba7",
+		"res://Levels/WorldExecuteMe/lyric_cues.json": "0b0803e4ecbe73c569a91bc9f66ea94d07d6951792bdaf7a1ec609daa688c282",
+		"res://Levels/WorldExecuteMe/lyric_glyphs.json": "4be1b12d19f3ef6af54dff002743425e69a63eae2d9df8f8a2aefc44e98c48ed",
+		"res://Levels/WorldExecuteMe/song_cues.json": "738b544fb669d055bd5894f0001336c6daacf5c3e1455316ee5acab248381528"
+	},
+	"inputHash": "e5fa79f2859fe7046743e517812dbfa3098d331151e0976433de176292fc3a70",
+	"schema": 1,
+	"sources": {
+		"res://Levels/WorldExecuteMe/LyricLayoutCache.gd": "d974b010573c646c48bf07f028e4c31890381950e51e27ca3df56f584a38caee",
+		"res://Levels/WorldExecuteMe/MVLyrics.gd": "b5c5d54f0134cd10be768fe07d80ec6444fd96c0561be6f78d941411980b5b54",
+		"res://Levels/WorldExecuteMe/WorldArt.gd": "07179546705b3190d0de51dcd8ceb63d7f15d70774e4d3f97c9ba0ee50c9b4a1",
+		"res://Levels/WorldExecuteMe/WorldExecuteMe.gd": "741549410342111b33c39e2e36466fa77b8e0c1ae37ae87f3cdb642571e8ee2c"
+	}
+}

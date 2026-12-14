@@ -1,0 +1,21 @@
+# Godot 4 generated cache
+.godot/
+*.translation
+
+# Build & export artifacts (upload Windows zip to Releases, Web build to gh-pages/Pages)
+dist/
+build/
+.tools/
+backups/
+reports/
+*.pck
+*.exe
+*.zip
+*.log
+*.tmp
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

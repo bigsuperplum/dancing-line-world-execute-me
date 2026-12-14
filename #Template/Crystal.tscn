@@ -1,0 +1,86 @@
+[gd_scene format=3 uid="uid://c757j6a6ewnbb"]
+
+[ext_resource type="Script" uid="uid://buc8uoonvmj7x" path="res://#Template/[Scripts]/Trigger/Crystal.gd" id="1_script"]
+[ext_resource type="Material" uid="uid://cxlb1lr6km05b" path="res://#Template/[Materials]/CrystalGradientMaterial.tres" id="2_m6xhc"]
+[ext_resource type="ArrayMesh" uid="uid://biawqpkmgy5mx" path="res://#Template/[Resources]/Models/Hexahedron.obj" id="2_mesh"]
+[ext_resource type="Material" path="res://#Template/[Materials]/CrystalScanFade.tres" id="4_scan"]
+[ext_resource type="Texture2D" uid="uid://dxjoe7lg7miub" path="res://#Template/[Textures]/Particle.png" id="6_particle"]
+[ext_resource type="Script" uid="uid://bb5lh2cc1yfy4" path="res://#Template/[Scripts]/Trigger/BaseTrigger.gd" id="7_base"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_scan"]
+size = Vector2(2, 2)
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_crystal"]
+radius = 0.7
+height = 2.4
+
+[sub_resource type="Gradient" id="Gradient_crystal_aura"]
+offsets = PackedFloat32Array(0, 0.0662089, 0.334493, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
+
+[sub_resource type="Curve" id="Curve_crystal_aura_scale"]
+_limits = [0.0, 4.0, 0.0, 1.0]
+_data = [Vector2(0, 0.79310346), 1.4613726, 1.4613726, 0, 0, Vector2(1, 4), 0.4642752, 0.4642752, 0, 0]
+point_count = 2
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_crystal_aura"]
+transparency = 1
+blend_mode = 1
+shading_mode = 0
+vertex_color_use_as_albedo = true
+albedo_color = Color(0.6544118, 0.8712983, 1, 1)
+albedo_texture = ExtResource("6_particle")
+billboard_mode = 3
+billboard_keep_scale = true
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+
+[sub_resource type="QuadMesh" id="QuadMesh_crystal_aura"]
+material = SubResource("StandardMaterial3D_crystal_aura")
+
+[node name="Crystal" type="Node3D" unique_id=521365085]
+
+[node name="Area3D" type="Area3D" parent="." unique_id=753889687]
+collision_layer = 0
+script = ExtResource("7_base")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Area3D"]
+shape = SubResource("CapsuleShape3D_crystal")
+debug_color = Color(0, 1, 0, 1)
+
+[node name="Crystal" type="Node3D" parent="Area3D" unique_id=813380583]
+script = ExtResource("1_script")
+
+[node name="Hexahedron" type="MeshInstance3D" parent="." unique_id=2091638269]
+transform = Transform3D(0.8, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
+material_override = ExtResource("2_m6xhc")
+mesh = ExtResource("2_mesh")
+
+[node name="ScanQuad" type="MeshInstance3D" parent="." unique_id=540720836]
+transform = Transform3D(0.8, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
+visible = false
+material_override = ExtResource("4_scan")
+cast_shadow = 0
+mesh = SubResource("QuadMesh_scan")
+
+[node name="Aura" type="CPUParticles3D" parent="." unique_id=1137045706]
+top_level = true
+emitting = false
+amount = 3
+lifetime = 0.5
+one_shot = true
+explosiveness = 1.0
+randomness = 0.1
+local_coords = true
+emission_shape = 3
+emission_box_extents = Vector3(0.5, 0.5, 0.5)
+angle_min = 45.0
+angle_max = 270.0
+angular_velocity_min = -20.0
+angular_velocity_max = 20.0
+gravity = Vector3(0, 0, 0)
+scale_amount_max = 2.0
+scale_amount_curve = SubResource("Curve_crystal_aura_scale")
+color_ramp = SubResource("Gradient_crystal_aura")
+mesh = SubResource("QuadMesh_crystal_aura")
