@@ -3,21 +3,19 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://mj12gw3q1d3w"
-path.s3tc="res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.s3tc.ctex"
-path.etc2="res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.etc2.ctex"
+path="res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 
 [deps]
 
 source_file="res://#Template/[Textures]/FX_CrownCircle.png"
-dest_files=["res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.s3tc.ctex", "res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.etc2.ctex"]
+dest_files=["res://.godot/imported/FX_CrownCircle.png-8fdec040cccd4f83081c0220ef756048.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=0
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0

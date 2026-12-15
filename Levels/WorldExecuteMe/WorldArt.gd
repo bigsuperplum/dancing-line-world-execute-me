@@ -6,7 +6,7 @@ const CHARCOAL: Color = Color("17181c")
 const CYAN: Color = Color("26dfdc")
 const RED: Color = Color("ed3038")
 const VIOLET: Color = Color("7772ed")
-const FONT: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 
 var stageStarts: PackedFloat64Array = PackedFloat64Array([0.0, 24.213, 48.213, 75.9053077, 103.5976154, 131.2899231, 162.72, 184.8283846])
 var stageNames: Array[String] = ["01 / 电源与进程", "02 / 坐标与图形", "03 / 连接与集合", "04 / 对象与机械", "05 / 错误与隔离", "06 / 执行序列", "07 / 无法逃离的循环", "08 / 爱的表达式"]

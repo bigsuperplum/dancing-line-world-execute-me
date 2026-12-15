@@ -74,7 +74,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var interfaceTheme: Theme = Theme.new()
-	interfaceTheme.default_font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+	interfaceTheme.default_font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 	theme = interfaceTheme
 
 	frameMargin = MarginContainer.new()

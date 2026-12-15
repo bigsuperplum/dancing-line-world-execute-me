@@ -1,6 +1,6 @@
 extends CanvasLayer
 
-const FONT_REGULAR: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FONT_REGULAR: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 const CYAN_ACCENT: Color = Color("4ce0eb")
 const GOLD_ACCENT: Color = Color("f2cf7e")
 const CRIMSON_ACCENT: Color = Color("e84a5f")

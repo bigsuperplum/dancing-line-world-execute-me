@@ -1,7 +1,7 @@
 class_name WorldExecuteMVDetails
 extends Node3D
 
-const FALLBACK_FONT: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FALLBACK_FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 const GLYPH_PATH: String = "res://Levels/WorldExecuteMe/mv_detail_glyphs.json"
 const INK: Color = Color("f5f4f0")
 const BLUE: Color = Color("48bddd")
@@ -26,7 +26,9 @@ func build(level: Node3D, data: Dictionary) -> void:
 	art = level.get("worldArt") as Node3D
 	unitBox = BoxMesh.new()
 	unitBox.size = Vector3.ONE
-	var fontData: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(GLYPH_PATH))
+	var fontData: Dictionary = WEMRuntimeCache.getDetailGlyphs()
+	if fontData.is_empty():
+		fontData = JSON.parse_string(FileAccess.get_file_as_string(GLYPH_PATH)) as Dictionary
 	glyphs = fontData["glyphs"]
 	kerning = fontData["kerning"]
 	for raw: Variant in data.get("details", []):

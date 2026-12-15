@@ -55,6 +55,7 @@ var origLbl90Transform: Transform3D = Transform3D.IDENTITY
 var cachedArch0: Node3D
 var cachedArch1: Node3D
 var cachedDiamond10Meshes: Array = []
+var bakedTextCapture: Dictionary = {}
 
 func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	name = "AloneArchipelagoStage"
@@ -1012,12 +1013,53 @@ func distPointToSegment2D(p: Vector2, a: Vector2, b: Vector2) -> float:
 	return p.distance_to(a + ab * t)
 
 func minDistToPolyline2D(p: Vector2, poly: PackedVector2Array) -> float:
-	var best: float = 1e9
-	for i: int in range(poly.size() - 1):
-		var d: float = distPointToSegment2D(p, poly[i], poly[i + 1])
-		if d < best:
-			best = d
-	return best
+	var bestSq: float = 1e18
+	var px: float = p.x
+	var py: float = p.y
+	var count: int = poly.size() - 1
+	for i: int in range(count):
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[i + 1]
+		var abx: float = b.x - a.x
+		var aby: float = b.y - a.y
+		var lenSq: float = abx * abx + aby * aby
+		var dx: float
+		var dy: float
+		if lenSq < 0.000001:
+			dx = px - a.x
+			dy = py - a.y
+		else:
+			var t: float = clampf(((px - a.x) * abx + (py - a.y) * aby) / lenSq, 0.0, 1.0)
+			dx = px - (a.x + abx * t)
+			dy = py - (a.y + aby * t)
+		var dSq: float = dx * dx + dy * dy
+		if dSq < bestSq:
+			bestSq = dSq
+	return sqrt(bestSq)
+
+func isPolylineClearanceSafe(p: Vector2, poly: PackedVector2Array, reqDist: float) -> bool:
+	var reqSq: float = reqDist * reqDist
+	var px: float = p.x
+	var py: float = p.y
+	var count: int = poly.size() - 1
+	for i: int in range(count):
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[i + 1]
+		var abx: float = b.x - a.x
+		var aby: float = b.y - a.y
+		var lenSq: float = abx * abx + aby * aby
+		var dx: float
+		var dy: float
+		if lenSq < 0.000001:
+			dx = px - a.x
+			dy = py - a.y
+		else:
+			var t: float = clampf(((px - a.x) * abx + (py - a.y) * aby) / lenSq, 0.0, 1.0)
+			dx = px - (a.x + abx * t)
+			dy = py - (a.y + aby * t)
+		if dx * dx + dy * dy < reqSq:
+			return false
+	return true
 
 func saToWorldXZ(refXZ: Vector2, sVal: float, aVal: float) -> Vector2:
 	return refXZ + Vector2(SIDE.x, SIDE.z) * sVal + Vector2(ALONG.x, ALONG.z) * aVal
@@ -1038,7 +1080,7 @@ func isPointSafeForFlatObstacle(pXZ: Vector2, halfW: float, boundRefXZ: Vector2,
 	# Keep clean open gallery bay around MilestoneTab_90 (s_rel_scroll=+4.33, a=84.84, outer 4.06x2.81)
 	if islandIdx == 0 and sa.x > 2.10 - halfW and sa.x < 6.55 + halfW and sa.y > 83.25 - halfW and sa.y < 86.42 + halfW:
 		return false
-	return minDistToPolyline2D(pXZ, routePts) >= MATH_OBS_CLEARANCE + halfW
+	return isPolylineClearanceSafe(pXZ, routePts, MATH_OBS_CLEARANCE + halfW)
 
 func addFlatBoxCollider(obsBody: StaticBody3D, midXZ: Vector2, dirXZ: Vector2, segLen: float, halfW: float, deckY: float) -> void:
 	if segLen < 0.04:
@@ -1068,15 +1110,17 @@ func addFlatRibbonSegment(
 	routePts: PackedVector2Array,
 	islandIdx: int,
 	addCollider: bool = true,
-	extendCaps: float = 0.0
+	extendCaps: float = 0.0,
+	skipSafetyCheck: bool = false
 ) -> void:
 	var midW: Vector2 = (aW + bW) * 0.5
-	if not isPointSafeForFlatObstacle(aW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
-		return
-	if not isPointSafeForFlatObstacle(bW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
-		return
-	if not isPointSafeForFlatObstacle(midW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
-		return
+	if not skipSafetyCheck:
+		if not isPointSafeForFlatObstacle(aW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
+			return
+		if not isPointSafeForFlatObstacle(bW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
+			return
+		if not isPointSafeForFlatObstacle(midW, halfW, refXZ, aMin, aMax, routePts, islandIdx):
+			return
 	var delta: Vector2 = bW - aW
 	var segLen: float = delta.length()
 	if segLen < 0.015:
@@ -1182,18 +1226,21 @@ func addFlatPolylineCurve(
 			cMeanRec += pRec
 		var cSARec: Vector2 = worldXZToSA(refXZ, cMeanRec / float(pts.size()))
 		flatHeartOutlines.append({"pts": pts, "halfW": halfW, "sa": cSARec, "idx": flatHeartOutlines.size()})
+	var nPts: int = pts.size()
+	var ptSafe: PackedByteArray = PackedByteArray()
+	ptSafe.resize(nPts)
+	for pi: int in range(nPts):
+		ptSafe[pi] = 1 if isPointSafeForFlatObstacle(pts[pi], halfW, refXZ, aMin, aMax, routePts, islandIdx) else 0
 	var clippedCnt: int = 0
-	for i: int in range(pts.size() - 1):
+	for i: int in range(nPts - 1):
 		var press: float = 0.94 + 0.06 * sin(float(i) * 0.42)
 		var segCol: Color = Color(colA.r * press, colA.g * press, colA.b * press, 1.0)
 		var midSeg: Vector2 = (pts[i] + pts[i + 1]) * 0.5
-		if (
-			not isPointSafeForFlatObstacle(pts[i], halfW, refXZ, aMin, aMax, routePts, islandIdx)
-			or not isPointSafeForFlatObstacle(pts[i + 1], halfW, refXZ, aMin, aMax, routePts, islandIdx)
-			or not isPointSafeForFlatObstacle(midSeg, halfW, refXZ, aMin, aMax, routePts, islandIdx)
-		):
+		var segSafe: bool = ptSafe[i] == 1 and ptSafe[i + 1] == 1 and isPointSafeForFlatObstacle(midSeg, halfW, refXZ, aMin, aMax, routePts, islandIdx)
+		if not segSafe:
 			clippedCnt += 1
-		addFlatRibbonSegment(st, obsBody, pts[i], pts[i + 1], anchorXZ, deckY, halfW, height, segCol, refXZ, aMin, aMax, routePts, islandIdx, false, halfW * 0.45)
+		else:
+			addFlatRibbonSegment(st, obsBody, pts[i], pts[i + 1], anchorXZ, deckY, halfW, height, segCol, refXZ, aMin, aMax, routePts, islandIdx, false, halfW * 0.45, true)
 	if clippedCnt > 0:
 		var cMean: Vector2 = Vector2.ZERO
 		for p: Vector2 in pts:
@@ -1203,14 +1250,14 @@ func addFlatPolylineCurve(
 	# Exact stroke-hugging Layer-3 colliders strictly along the curve geometry itself (zero hidden axis boxes!)
 	var stride: int = maxi(1, colliderStride)
 	var ci: int = 0
-	while ci < pts.size() - 1:
-		var cj: int = mini(pts.size() - 1, ci + stride)
+	while ci < nPts - 1:
+		var cj: int = mini(nPts - 1, ci + stride)
 		var aW: Vector2 = pts[ci]
 		var bW: Vector2 = pts[cj]
 		var midW: Vector2 = (aW + bW) * 0.5
 		if (
-			isPointSafeForFlatObstacle(aW, halfW, refXZ, aMin, aMax, routePts, islandIdx)
-			and isPointSafeForFlatObstacle(bW, halfW, refXZ, aMin, aMax, routePts, islandIdx)
+			ptSafe[ci] == 1
+			and ptSafe[cj] == 1
 			and isPointSafeForFlatObstacle(midW, halfW, refXZ, aMin, aMax, routePts, islandIdx)
 		):
 			var d: Vector2 = bW - aW
@@ -1239,14 +1286,25 @@ func addFlatEquationObstacle(
 	addCollider: bool = false
 ) -> void:
 	# TextMesh lies 100% FLAT on the draft-paper surface (pure handwritten annotation ink; path limiting comes strictly from the curves!)
-	var tm: TextMesh = TextMesh.new()
-	tm.text = content
-	tm.font = MATH_FONT
-	tm.font_size = fontSize
-	tm.pixel_size = 0.0216
-	tm.depth = MATH_TEXT_DEPTH
-	tm.curve_step = 1.1
-	var aabb: AABB = tm.get_aabb()
+	var textMeshRes: Mesh
+	var aabb: AABB
+	var baked: Dictionary = WEMRuntimeCache.getBakedAloneText(content, fontSize)
+	if not baked.is_empty():
+		textMeshRes = baked["mesh"] as Mesh
+		aabb = baked["aabb"] as AABB
+	else:
+		var tm: TextMesh = TextMesh.new()
+		tm.text = content
+		tm.font = MATH_FONT
+		tm.font_size = fontSize
+		tm.pixel_size = 0.0216
+		tm.depth = MATH_TEXT_DEPTH
+		tm.curve_step = 1.1
+		aabb = tm.get_aabb()
+		textMeshRes = tm
+		var captureKey: String = "%s|%d" % [content, fontSize]
+		if not bakedTextCapture.has(captureKey):
+			bakedTextCapture[captureKey] = {"mesh": tm, "aabb": aabb}
 	var halfX: float = aabb.size.x * 0.5
 	var halfY: float = aabb.size.y * 0.5
 
@@ -1256,14 +1314,15 @@ func addFlatEquationObstacle(
 	var yDir2: Vector2 = Vector2(flatBasis.y.x, flatBasis.y.z)
 
 	var safeForCol: bool = true
-	for sx: float in [-halfX, 0.0, halfX]:
-		for sy: float in [-halfY, 0.0, halfY]:
-			var probe: Vector2 = centerXZ + xDir2 * sx + yDir2 * sy
-			if not isPointSafeForFlatObstacle(probe, 0.06, boundRefXZ, aMin, aMax, routePts, islandIdx):
-				safeForCol = false
+	if addCollider:
+		for sx: float in [-halfX, 0.0, halfX]:
+			for sy: float in [-halfY, 0.0, halfY]:
+				var probe: Vector2 = centerXZ + xDir2 * sx + yDir2 * sy
+				if not isPointSafeForFlatObstacle(probe, 0.06, boundRefXZ, aMin, aMax, routePts, islandIdx):
+					safeForCol = false
+					break
+			if not safeForCol:
 				break
-		if not safeForCol:
-			break
 
 	var center3: Vector3 = Vector3(centerXZ.x, deckY + MATH_TEXT_DEPTH * 0.5, centerXZ.y)
 	var localPos: Vector3 = center3 - anchorPos
@@ -1271,7 +1330,7 @@ func addFlatEquationObstacle(
 
 	var view: MeshInstance3D = MeshInstance3D.new()
 	view.name = "FlatMathEq_" + content.substr(0, 8).strip_edges()
-	view.mesh = tm
+	view.mesh = textMeshRes
 	view.material_override = mat
 	view.transform = Transform3D(flatBasis, localPos + meshCenterOffset)
 	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

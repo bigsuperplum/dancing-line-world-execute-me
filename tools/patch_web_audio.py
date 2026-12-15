@@ -26,6 +26,9 @@ def replace_exact(text: str, target: str, replacement: str, label: str) -> str:
 PATCH1_TARGET = "getAudioBuffer(){return this._duplicateAudioBuffer()}"
 PATCH1_REPLACEMENT = "getAudioBuffer(){return this._audioBuffer}"
 
+PATCH1B_TARGET = "audioBuffer.copyToChannel(new Float32Array(subLeft),0,0);audioBuffer.copyToChannel(new Float32Array(subRight),1,0);"
+PATCH1B_REPLACEMENT = "audioBuffer.getChannelData(0).set(subLeft);audioBuffer.getChannelData(1).set(subRight);"
+
 SAMPLE_NODE_START = "SampleNode:class SampleNode{"
 SAMPLE_NODE_END = ",deleteSampleNode:"
 
@@ -56,7 +59,7 @@ this._source=GodotAudio.ctx.createBufferSource();\
 this._onended=null;\
 this._positionWorklet=null;\
 this.setPlaybackRate(options.playbackRate??1);\
-const buf=this.getSample().getAudioBuffer();\
+const buf=(GodotAudio._musicStreamId&&String(this.streamObjectId)===GodotAudio._musicStreamId&&GodotAudio._decodedMusicBuffer)?GodotAudio._decodedMusicBuffer:this.getSample().getAudioBuffer();\
 this._source.buffer=buf;\
 this._addEndedListener();\
 const bus=GodotAudio.Bus.getBus(params.busIndex);\
@@ -159,7 +162,7 @@ if(this.isStarted){try{this._source.stop()}catch(_){}}\
 try{this._source.disconnect()}catch(_){}\
 }\
 this._source=GodotAudio.ctx.createBufferSource();\
-const buf=this.getSample().getAudioBuffer();\
+const buf=(GodotAudio._musicStreamId&&String(this.streamObjectId)===GodotAudio._musicStreamId&&GodotAudio._decodedMusicBuffer)?GodotAudio._decodedMusicBuffer:this.getSample().getAudioBuffer();\
 this._source.buffer=buf;\
 this._syncPlaybackRate();\
 for(const sampleNodeBus of this._sampleNodeBuses.values()){this.connect(sampleNodeBus.getInputNode())}\
@@ -215,6 +218,29 @@ PATCH3_TARGET = (
 )
 
 PATCH3_REPLACEMENT = """GodotAudio._activeMusicNode=null;\
+GodotAudio._musicStreamId=null;\
+GodotAudio._decodedMusicBuffer=null;\
+GodotAudio._musicDecodeStarted=false;\
+GodotAudio._musicDecodeFailed=false;\
+GodotAudio._startNativeMusicDecode=function(){\
+if(GodotAudio._musicDecodeStarted||!GodotAudio.ctx||!window.__wemAudioFetch){return}\
+GodotAudio._musicDecodeStarted=true;\
+window.__wemAudioFetch.then(function(ab){\
+if(!ab||!GodotAudio.ctx){GodotAudio._musicDecodeFailed=true;return null}\
+return GodotAudio.ctx.decodeAudioData(ab.slice(0))\
+}).then(function(audioBuf){\
+if(!audioBuf){GodotAudio._musicDecodeFailed=true;return}\
+GodotAudio._decodedMusicBuffer=audioBuf;\
+if(GodotAudio._musicStreamId){\
+const s=GodotAudio.Sample.getSampleOrNull(GodotAudio._musicStreamId);\
+if(s){s.setAudioBuffer(audioBuf)}\
+}\
+}).catch(function(err){\
+console.error("[wemAudio] decodeAudioData failed:",err);\
+GodotAudio._musicDecodeFailed=true\
+})\
+};\
+GodotAudio._startNativeMusicDecode();\
 GodotAudio._lastCtxTime=-1;\
 GodotAudio._lastCtxPerfMs=0;\
 GodotAudio._getLiveAudioTiming=function(){\
@@ -252,6 +278,18 @@ source="ts"\
 return{ctxTime:smoothNow,audibleTime,latency,tsLat,propLat,baseLat,outLat,source,state:c.state||"unknown",sampleRate:c.sampleRate||0}\
 };\
 window.__wemAudio={\
+bindMusicStream:function(id){\
+GodotAudio._musicStreamId=String(id);\
+GodotAudio._startNativeMusicDecode();\
+if(GodotAudio._decodedMusicBuffer){\
+const s=GodotAudio.Sample.getSampleOrNull(GodotAudio._musicStreamId);\
+if(s){s.setAudioBuffer(GodotAudio._decodedMusicBuffer)}\
+}\
+},\
+isMusicReady:function(){\
+if(!window.__wemAudioFetch||GodotAudio._musicDecodeFailed){return true}\
+return GodotAudio._decodedMusicBuffer!==null\
+},\
 getLatency:function(){return GodotAudio._getLiveAudioTiming().latency},\
 getMusicAudibleTime:function(){return GodotAudio._activeMusicNode?GodotAudio._activeMusicNode.getAudiblePosition():-999},\
 getMusicRenderedTime:function(){return GodotAudio._activeMusicNode?GodotAudio._activeMusicNode.getPlaybackPosition():-999},\
@@ -277,6 +315,7 @@ if(GodotAudio.ctx){onlatencyupdate(GodotAudio._getLiveAudioTiming().latency)}\
 def patch_index_js(path: pathlib.Path) -> None:
     text = path.read_text(encoding="utf-8")
     text = replace_exact(text, PATCH1_TARGET, PATCH1_REPLACEMENT, "Patch 1 (Sample.getAudioBuffer)")
+    text = replace_exact(text, PATCH1B_TARGET, PATCH1B_REPLACEMENT, "Patch 1b (zero-copy register_stream)")
 
     if text.count(SAMPLE_NODE_START) != 1:
         raise RuntimeError(f"Patch 2: expected 1 '{SAMPLE_NODE_START}', found {text.count(SAMPLE_NODE_START)}")

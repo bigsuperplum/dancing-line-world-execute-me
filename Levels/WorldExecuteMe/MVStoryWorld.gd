@@ -1,7 +1,7 @@
 extends Node3D
 
 const STORY_PATH: String = "res://Levels/WorldExecuteMe/song_story.json"
-const FONT: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 const DISPLAY_FONT: Font = preload("res://#Template/[Resources]/CaviarDreams.TTF")
 const KOREAN_FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/WorldExecuteHangul.otf")
 const OBSIDIAN: Color = Color("101a24")
@@ -126,8 +126,12 @@ func build(ownerLevel: Node3D, _mvData: Dictionary) -> void:
 		sharedTextFont.fallbacks.assign([KOREAN_FONT])
 	textFont = sharedTextFont
 	if sharedStoryData.is_empty():
-		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(STORY_PATH))
-		sharedStoryData = parsed as Dictionary
+		var cachedStory: Dictionary = WEMRuntimeCache.getSongStory()
+		if not cachedStory.is_empty():
+			sharedStoryData = cachedStory
+		else:
+			var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(STORY_PATH))
+			sharedStoryData = parsed as Dictionary
 	data = sharedStoryData
 	countCues.assign(data.get("countCues", []))
 	executionChantTimes.clear()

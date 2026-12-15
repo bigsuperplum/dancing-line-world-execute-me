@@ -14,7 +14,7 @@ const MILK: Color = Color("d7e4ea")
 const GOLD: Color = Color("f2b565")
 const ROSE: Color = Color("ec5267")
 const SKY: Color = Color("8ff9f6")
-const FONT: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 const HANGUL: Font = preload("res://Levels/WorldExecuteMe/fonts/WorldExecuteHangul.otf")
 const CAGE_SHADER: Shader = preload("res://Levels/WorldExecuteMe/CrystalFormulaCage.gdshader")
 const AMETHYST: Color = Color("3a2248")
@@ -164,7 +164,9 @@ func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	ceramic.vertex_color_use_as_albedo = true
 	ceramic.vertex_color_is_srgb = true
 	ceramic.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var score: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/song_story.json"))
+	var score: Dictionary = WEMRuntimeCache.getSongStory()
+	if score.is_empty():
+		score = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/song_story.json")) as Dictionary
 	chantTimes = PackedFloat64Array(score["executionChantTimes"])
 	countCues = score["countCues"]
 	loveTimes = PackedFloat64Array(score["loveTripleBeatTimes"])

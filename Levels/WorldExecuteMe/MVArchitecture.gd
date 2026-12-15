@@ -25,13 +25,18 @@ var kineticColors: Array[Color] = []
 var instanceCount: int = 0
 var batchCount: int = 0
 var materials: Array[StandardMaterial3D] = []
+var _accentPalette: Array[Color] = []
+var _bodyPalette: Array[Color] = []
+var _trimPalette: Array[Color] = []
+var _nextAnchorIdx: int = 0
+var _buildDone: bool = false
 
-func build(ownerLevel: Node3D) -> void:
+func beginBuild(ownerLevel: Node3D, syncAnchors: int = 3) -> void:
 	level = ownerLevel
 	name = "MVArchitecture"
 	cube = BoxMesh.new()
 	cube.size = Vector3.ONE
-	var accentPalette: Array[Color] = [
+	_accentPalette = [
 		Color("54d9d5"),
 		Color("f2bf74"),
 		Color("7ec8f8"),
@@ -41,7 +46,7 @@ func build(ownerLevel: Node3D) -> void:
 		Color("d49a59"),
 		Color("efb581")
 	]
-	var bodyPalette: Array[Color] = [
+	_bodyPalette = [
 		Color("294360"),
 		Color("325577"),
 		Color("30466f"),
@@ -51,7 +56,7 @@ func build(ownerLevel: Node3D) -> void:
 		Color("53647f"),
 		Color("483259")
 	]
-	var trimPalette: Array[Color] = [
+	_trimPalette = [
 		Color("c79465"),
 		Color("78bcce"),
 		Color("9f91da"),
@@ -61,40 +66,67 @@ func build(ownerLevel: Node3D) -> void:
 		Color("93b0b9"),
 		Color("dd8194")
 	]
-	for index: int in range(ANCHORS.size()):
-		var time: float = ANCHORS[index]
-		var group: Node3D = Node3D.new()
-		var chapter: int = phaseAt(time)
-		group.name = "StageFoundation%02d" % index
-		group.position = level.routePosition(time) - Vector3.UP * 6.2
-		var direction: Vector3 = level.routePosition(minf(time + 2.0, level.duration)) - level.routePosition(maxf(time - 2.0, 0.0))
-		direction.y = 0.0
-		group.rotation.y = atan2(direction.x, direction.z)
-		group.set_meta("time", time)
-		group.set_meta("basePosition", group.position)
-		group.set_meta("chapter", chapter)
-		group.set_meta("meaning", MEANINGS[chapter])
-		group.set_meta("activeState", true)
-		add_child(group)
-		batches.clear()
-		kineticTransforms.clear()
-		kineticColors.clear()
-		var accent: Color = accentPalette[chapter]
-		var body: Color = bodyPalette[chapter]
-		var trim: Color = trimPalette[chapter]
-		match chapter:
-			0: buildCircuit(body, trim, accent, index)
-			1: buildCoordinates(body, trim, accent, index)
-			2: buildChannels(body, trim, accent, index)
-			3: buildChamber(body, trim, accent, index)
-			4: buildCells(body, trim, accent, index)
-			5: buildProcessor(body, trim, accent, index)
-			6: buildRestore(body, trim, accent, index)
-			7: buildConvergence(body, trim, accent, time, group)
-		flush(group, accent)
-		buildKineticAssembly(group, chapter, body, trim, accent, time, index)
-		groups.append(group)
+	_nextAnchorIdx = 0
+	_buildDone = false
+	var target: int = mini(syncAnchors, ANCHORS.size())
+	while _nextAnchorIdx < target:
+		_buildAnchorAt(_nextAnchorIdx)
+		_nextAnchorIdx += 1
+	if _nextAnchorIdx >= ANCHORS.size():
+		_buildDone = true
 	updateWorld(0.0, level.routePosition(0.0), 0.0)
+
+func _buildAnchorAt(index: int) -> void:
+	var time: float = ANCHORS[index]
+	var group: Node3D = Node3D.new()
+	var chapter: int = phaseAt(time)
+	group.name = "StageFoundation%02d" % index
+	group.position = level.routePosition(time) - Vector3.UP * 6.2
+	var direction: Vector3 = level.routePosition(minf(time + 2.0, level.duration)) - level.routePosition(maxf(time - 2.0, 0.0))
+	direction.y = 0.0
+	group.rotation.y = atan2(direction.x, direction.z)
+	group.set_meta("time", time)
+	group.set_meta("basePosition", group.position)
+	group.set_meta("chapter", chapter)
+	group.set_meta("meaning", MEANINGS[chapter])
+	group.set_meta("activeState", true)
+	add_child(group)
+	batches.clear()
+	kineticTransforms.clear()
+	kineticColors.clear()
+	var accent: Color = _accentPalette[chapter]
+	var body: Color = _bodyPalette[chapter]
+	var trim: Color = _trimPalette[chapter]
+	match chapter:
+		0: buildCircuit(body, trim, accent, index)
+		1: buildCoordinates(body, trim, accent, index)
+		2: buildChannels(body, trim, accent, index)
+		3: buildChamber(body, trim, accent, index)
+		4: buildCells(body, trim, accent, index)
+		5: buildProcessor(body, trim, accent, index)
+		6: buildRestore(body, trim, accent, index)
+		7: buildConvergence(body, trim, accent, time, group)
+	flush(group, accent)
+	buildKineticAssembly(group, chapter, body, trim, accent, time, index)
+	groups.append(group)
+
+func stepBuild(budgetUsec: int = 6000) -> bool:
+	if _buildDone:
+		return true
+	var startUsec: int = Time.get_ticks_usec()
+	while _nextAnchorIdx < ANCHORS.size():
+		_buildAnchorAt(_nextAnchorIdx)
+		_nextAnchorIdx += 1
+		if budgetUsec > 0 and (Time.get_ticks_usec() - startUsec) >= budgetUsec:
+			break
+	if _nextAnchorIdx >= ANCHORS.size():
+		_buildDone = true
+	var curT: float = float(level.get("songTime")) if is_instance_valid(level) else 0.0
+	updateWorld(curT, level.routePosition(curT), 0.0)
+	return _buildDone
+
+func build(ownerLevel: Node3D) -> void:
+	beginBuild(ownerLevel, ANCHORS.size())
 
 func phaseAt(time: float) -> int:
 	var starts: Array[float] = [0.0, 24.213, 48.213, 75.1, 103.6, 131.3, 161.75, 184.9]

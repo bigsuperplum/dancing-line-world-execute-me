@@ -145,6 +145,14 @@
 
 		const GODOT_CONFIG = $GODOT_CONFIG;
 		const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+		// Start fetching audio.mp3 in parallel with index.wasm & index.pck for off-main-thread Web Audio decoding
+		window.__wemAudioFetch = fetch('audio.mp3').then(function (res) {
+			if (!res.ok) { throw new Error('HTTP ' + res.status); }
+			return res.arrayBuffer();
+		}).catch(function (err) {
+			console.error('[wemAudio] audio.mp3 fetch failed:', err);
+			return null;
+		});
 		const engine = new Engine(GODOT_CONFIG);
 
 		(function () {

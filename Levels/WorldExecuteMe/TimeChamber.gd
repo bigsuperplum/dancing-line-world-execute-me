@@ -76,11 +76,15 @@ var heartCenterPos: Vector3 = Vector3.ZERO
 var eraseRibbonNodes: Array[Dictionary] = []
 var eraseCutNodes: Array[Dictionary] = []
 var crown1TerraceWorldPos: Vector3 = Vector3.ZERO
+var _buildStep: int = 0
+var _buildDone: bool = false
 
-func build(_level: Node3D, ownerRoad: Node3D) -> void:
+func beginBuild(_level: Node3D, ownerRoad: Node3D) -> void:
 	name = "TimeChamber"
 	road = ownerRoad
 	basis = FRAME
+	_buildStep = 0
+	_buildDone = false
 	solid = StandardMaterial3D.new()
 	solid.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	solid.vertex_color_use_as_albedo = true
@@ -89,17 +93,36 @@ func build(_level: Node3D, ownerRoad: Node3D) -> void:
 	window = solid.duplicate() as StandardMaterial3D
 	window.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	window.albedo_color = Color(1, 1, 1, 0.23)
-	makeCurrent()
-	makeDials()
-	makeUnion()
-	makeKeyboard()
-	makeSimulation()
-	makeResonance()
-	makeRoom()
-	makeEditor()
-	makeArguments()
-	makeCrash()
-	updateWorld(0.0)
+
+func stepBuild() -> bool:
+	if _buildDone:
+		return true
+	match _buildStep:
+		0:
+			makeCurrent()
+			makeDials()
+			makeUnion()
+		1:
+			makeKeyboard()
+			makeSimulation()
+			makeResonance()
+		2:
+			makeRoom()
+			makeEditor()
+		3:
+			makeArguments()
+			makeCrash()
+			_buildDone = true
+			prevUpdateTime = -999.0
+			updateWorld(float(road.level.get("songTime")) if (is_instance_valid(road) and is_instance_valid(road.level)) else 0.0)
+			return true
+	_buildStep += 1
+	return false
+
+func build(_level: Node3D, ownerRoad: Node3D) -> void:
+	beginBuild(_level, ownerRoad)
+	while not stepBuild():
+		pass
 
 func at(t: float) -> Vector3:
 	return FRAME.transposed() * Vector3(road.sampleAt(t))
@@ -1836,6 +1859,8 @@ func collapse(time: float) -> void:
 		d.mount.position.y = d.y - 4.65*smoothstep(2.09,2.92,age) if d.index < 2 else d.y
 
 func updateWorld(time: float) -> void:
+	if not _buildDone:
+		return
 	for cut: Dictionary in cuts:
 		cut.node.visible = time >= cut.from and time < cut.until
 	if time >= 41.0 and time < 52.92:

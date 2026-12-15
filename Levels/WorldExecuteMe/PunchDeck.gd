@@ -11,7 +11,7 @@ const RED: Color = Color("cf293d")
 const INK: Color = Color("381e36")
 const IRON: Color = Color("693449")
 const LIGHT: Color = Color("ffb854")
-const FONT: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+const FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 
 var road: Node3D
 var levelRef: Node3D
@@ -33,7 +33,11 @@ func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	name = "PunchDeck"
 	levelRef = ownerLevel
 	road = ownerRoad
-	beats = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/song_story.json"))["executionChantTimes"]
+	var cachedStory: Dictionary = WEMRuntimeCache.getSongStory()
+	if not cachedStory.is_empty():
+		beats = cachedStory["executionChantTimes"]
+	else:
+		beats = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/song_story.json"))["executionChantTimes"]
 	paper = StandardMaterial3D.new()
 	paper.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	paper.vertex_color_use_as_albedo = true

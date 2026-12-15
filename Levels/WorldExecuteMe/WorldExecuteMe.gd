@@ -3,8 +3,6 @@ extends Node3D
 const CHART_PATH: String = "res://Levels/WorldExecuteMe/chart.json"
 const CROWN_CHECKPOINT_SCENE: PackedScene = preload("res://#Template/CrownCheckPoint.tscn")
 const SKY_SHADER: Shader = preload("res://Levels/WorldExecuteMe/MVSky.gdshader")
-const ROUTE_INK_SHADER: Shader = preload("res://Levels/WorldExecuteMe/RouteInk.gdshader")
-const ROUTE_SURFACE_SHADER: Shader = preload("res://Levels/WorldExecuteMe/RouteSurface.gdshader")
 const JumpPadVisual = preload("res://Levels/WorldExecuteMe/JumpPadVisual.gd")
 const CliffEdgeFunnel = preload("res://Levels/WorldExecuteMe/CliffEdgeFunnel.gd")
 const START: Vector3 = Vector3(2.0, 10.0, 0.0)
@@ -91,7 +89,7 @@ var turns: PackedFloat64Array = []
 var points: PackedVector3Array = []
 var segmentVelocities: PackedVector3Array = []
 var segmentHalfWidths: PackedFloat64Array = []
-var vocalEnvelope: Array = []
+var vocalEnvelope: PackedFloat32Array = PackedFloat32Array()
 var worldArt: Node3D
 var mvData: Dictionary = {}
 var mvDetails: Node3D
@@ -250,9 +248,26 @@ var subjectEnds: PackedFloat32Array = PackedFloat32Array()
 var subjectCacheBuilt: bool = false
 var webAudioUnlocked: bool = false
 var webAudioBridge: Variant = null
+var webMusicStreamId: String = ""
 var webPrewarmRig: Node3D
 var webPrewarmOmniLight: OmniLight3D
 var webPrewarmFramesLeft: int = 0
+var webPrewarmSeenShaders: Dictionary = {}
+var webPrewarmSeenStd: Dictionary = {}
+var webPrewarmQueue: Array[Dictionary] = []
+var webPrewarmMesh: ArrayMesh = null
+var webPrewarmActiveNode: Node3D = null
+var webPrewarmActiveNeedsOmniOff: bool = false
+var webPrewarmPostPending: bool = false
+var webPrewarmPostFrames: int = 0
+var webPrewarmCooldown: int = 0
+var bgBuildStep: int = 0
+var bgBuildComplete: bool = true
+var bgBuiltJumpCount: int = 0
+var bgBuiltDiamondCount: int = 0
+var bgStartFramesWaited: int = 0
+var bgJumpGlowTex: GradientTexture2D = null
+var bgPendingStoryScript: Script = null
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
 var activeTouchIndices: Dictionary = {}
@@ -437,15 +452,19 @@ func _ready() -> void:
 		return
 
 	setupWorld()
-	buildRoute()
+	var cliStudio: bool = ("--studio" in arguments) or ("--studio" in engineArguments)
+	var cliDemo: bool = ("--demo" in arguments) or ("--demo" in engineArguments)
+	var needSyncFullBuild: bool = smokeTest or verifyRealtime or automatic or not capturePath.is_empty() or cliStudio or cliDemo or ("--sync-build" in arguments)
+	if needSyncFullBuild:
+		buildRoute()
+	else:
+		beginIncrementalBuildRoute()
 	player.global_position = START
 	PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
 	previousPlayerPosition = START
 	tailRibbonAligner = TailRibbonAligner.new()
 	tailRibbonAligner.set("level", self)
 	add_child(tailRibbonAligner)
-	ensureChartStudio()
-	ensureDemoPlayer()
 	if isWebProfileActive():
 		prewarmWebAudioSamples()
 		startWebShaderPrewarm()
@@ -454,8 +473,6 @@ func _ready() -> void:
 		hud.chapterBanner.modulate.a = 0.0
 	snapCameraAndLookTo(0.0)
 
-	var cliStudio: bool = ("--studio" in arguments) or ("--studio" in engineArguments)
-	var cliDemo: bool = ("--demo" in arguments) or ("--demo" in engineArguments)
 	if cliStudio:
 		call_deferred("onStartPageStudioPressed")
 	elif cliDemo:
@@ -711,7 +728,7 @@ func wireTemplateStartPage() -> void:
 			startPageStudioButton.focus_mode = Control.FOCUS_NONE
 			startPageStudioButton.mouse_filter = Control.MOUSE_FILTER_STOP
 			startPageStudioButton.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			var studioFont: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+			var studioFont: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 			startPageStudioButton.add_theme_font_override("font", studioFont)
 			startPageStudioButton.add_theme_font_size_override("font_size", 17)
 			startPageStudioButton.add_theme_color_override("font_color", Color("f5f2eb"))
@@ -752,7 +769,7 @@ func wireTemplateStartPage() -> void:
 			startPageDemoButton.focus_mode = Control.FOCUS_NONE
 			startPageDemoButton.mouse_filter = Control.MOUSE_FILTER_STOP
 			startPageDemoButton.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			var demoFont: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+			var demoFont: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 			startPageDemoButton.add_theme_font_override("font", demoFont)
 			startPageDemoButton.add_theme_font_size_override("font_size", 17)
 			startPageDemoButton.add_theme_color_override("font_color", Color("f5f2eb"))
@@ -806,7 +823,7 @@ func wireTemplateStartPage() -> void:
 
 func drawTrackHeading(heading: Control) -> void:
 	var face: Font = preload("res://#Template/[Resources]/CaviarDreams.TTF")
-	var textFont: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+	var textFont: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 	var gold: Color = Color("f3cf8d")
 	var aqua: Color = Color("87ede5")
 	var title: String = "world.execute(me);"
@@ -830,7 +847,7 @@ func drawTrackHeading(heading: Control) -> void:
 			var j0: int = i * vocalEnvelope.size() / bars
 			var j1: int = (i + 1) * vocalEnvelope.size() / bars
 			for j: int in range(j0, j1):
-				strength += float(vocalEnvelope[j]["strength"]) * float(bars) / float(vocalEnvelope.size())
+				strength += vocalEnvelope[j] * float(bars) / float(vocalEnvelope.size())
 			var x: float = left + 2.0 + float(i) * 5.0
 			var h: float = 1.0 + strength * 26.0
 			heading.draw_line(Vector2(x, padTop + 126.0 - h), Vector2(x, padTop + 126.0 + h), Color(aqua, 0.44 + 0.56 * strength), 2.0)
@@ -1225,7 +1242,7 @@ func syncViewportAfterWindowTransition() -> void:
 	syncRootViewportToDisplayWindow()
 	applyViewportOrientationLayout(portraitMode)
 	syncPortraitControls()
-	if environment != null and mvStory != null and not running:
+	if environment != null and mvGameplay != null and not running:
 		snapCameraAndLookTo(songTime)
 	isApplyingWindowMode = false
 
@@ -1320,7 +1337,7 @@ func setPortraitModeEnabled(isOn: bool, resizeWindow: bool = true, persist: bool
 				rootWin.size = PORTRAIT_SCALE_SIZE if isOn else LANDSCAPE_SCALE_SIZE
 	applyViewportOrientationLayout(isOn)
 	syncPortraitControls()
-	if environment != null and mvStory != null and not running:
+	if environment != null and mvGameplay != null and not running:
 		snapCameraAndLookTo(songTime)
 	isApplyingWindowMode = false
 	if needsDeferredSync:
@@ -1337,7 +1354,7 @@ func onRootViewportSizeChanged() -> void:
 	syncPortraitControls()
 	if isWebProfileActive() and environment != null:
 		applyPerformanceProfile()
-	if environment != null and mvStory != null and not running:
+	if environment != null and mvGameplay != null and not running:
 		snapCameraAndLookTo(songTime)
 	isApplyingWindowMode = false
 
@@ -1367,7 +1384,7 @@ func makePauseActionButton(buttonName: String, labelText: String, primary: bool,
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.custom_minimum_size = Vector2(0.0, minHeight)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var miSansFont: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+	var miSansFont: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 	btn.add_theme_font_override("font", miSansFont)
 	btn.add_theme_font_size_override("font_size", 18 if primary else 16)
 	var normalSb: StyleBoxFlat = StyleBoxFlat.new()
@@ -1407,7 +1424,7 @@ func makePauseActionButton(buttonName: String, labelText: String, primary: bool,
 	return btn
 
 func buildPauseAutoToggle() -> void:
-	var miSansFont: Font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+	var miSansFont: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 	if touchPauseButton == null or not is_instance_valid(touchPauseButton):
 		touchPauseButton = Button.new()
 		touchPauseButton.name = "TouchPauseButton"
@@ -2208,6 +2225,7 @@ func computeContinueStartTime(failSec: float) -> float:
 	return 0.0
 
 func prepareContinueAtTime(targetTime: float) -> void:
+	ensureWorldFullyBuilt()
 	usedContinue = true
 	runGeneration += 1
 	if completeGlideTween and completeGlideTween.is_valid():
@@ -2346,33 +2364,69 @@ func onLevelUIContinueHerePressed() -> void:
 	)
 
 func loadChart() -> bool:
-	if not FileAccess.file_exists(chartPath):
-		return false
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(chartPath))
-	if not parsed is Dictionary:
-		return false
-	chart = parsed as Dictionary
+	var loadedFromCache: bool = false
+	if chartPath == CHART_PATH:
+		var cachedChart: Dictionary = WEMRuntimeCache.getChart()
+		if not cachedChart.is_empty():
+			chart = cachedChart
+			loadedFromCache = true
+	if not loadedFromCache:
+		if not FileAccess.file_exists(chartPath):
+			return false
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(chartPath))
+		if not parsed is Dictionary:
+			return false
+		chart = parsed as Dictionary
 	var audioPath: String = str(chart.get("audio_path", "Levels/WorldExecuteMe/audio.mp3"))
 	if not audioPath.begins_with("res://"):
 		audioPath = "res://" + audioPath
-	var audio: AudioStream = load(audioPath) as AudioStream
+	var audio: AudioStream = null
+	if OS.has_feature("web"):
+		var bridge: Variant = getWebAudioBridge()
+		if bridge != null and bool(JavaScriptBridge.eval("typeof window.__wemAudio === 'object' && typeof window.__wemAudio.bindMusicStream === 'function'", true)):
+			var placeholder: AudioStreamWAV = AudioStreamWAV.new()
+			placeholder.format = AudioStreamWAV.FORMAT_16_BITS
+			placeholder.mix_rate = 44100
+			placeholder.stereo = true
+			placeholder.data = PackedByteArray([0, 0, 0, 0])
+			audio = placeholder
+			webMusicStreamId = str(placeholder.get_instance_id())
+	if audio == null:
+		if ResourceLoader.exists(audioPath):
+			audio = load(audioPath) as AudioStream
 	if not audio:
 		push_error("The chart audio could not be loaded: " + audioPath)
 		return false
 	player.levelData.levelAudioClip = audio
 	var rawTurns: Variant = chart.get("turns_ms", [])
-	if not rawTurns is Array or rawTurns.is_empty():
+	var turnCount: int = 0
+	if rawTurns is PackedInt32Array:
+		turnCount = (rawTurns as PackedInt32Array).size()
+	elif rawTurns is Array:
+		turnCount = (rawTurns as Array).size()
+	if turnCount <= 0:
 		return false
 	turns.clear()
 	var previous: float = 0.0
 	duration = float(chart.get("duration_ms", 212362.449)) / 1000.0
-	for value: Variant in rawTurns:
-		var time: float = float(value) / 1000.0
-		if not is_finite(time) or time <= previous or time >= duration:
-			push_error("Chart times must be finite, strictly increasing and inside the audio.")
-			return false
-		turns.append(time)
-		previous = time
+	if rawTurns is PackedInt32Array:
+		var packedTurns: PackedInt32Array = rawTurns as PackedInt32Array
+		turns.resize(packedTurns.size())
+		for i: int in range(packedTurns.size()):
+			var time: float = float(packedTurns[i]) / 1000.0
+			if not is_finite(time) or time <= previous or time >= duration:
+				push_error("Chart times must be finite, strictly increasing and inside the audio.")
+				return false
+			turns[i] = time
+			previous = time
+	else:
+		for value: Variant in rawTurns:
+			var time: float = float(value) / 1000.0
+			if not is_finite(time) or time <= previous or time >= duration:
+				push_error("Chart times must be finite, strictly increasing and inside the audio.")
+				return false
+			turns.append(time)
+			previous = time
 	player.levelData.levelTotalTime = duration
 	return true
 
@@ -2564,16 +2618,7 @@ func setupWorld() -> void:
 	GraphicsQuality.applyAntialiasing(get_viewport())
 	applyShadowSettings()
 
-	roadMaterial = ShaderMaterial.new()
-	roadMaterial.shader = ROUTE_SURFACE_SHADER
-	roadMaterial.set_shader_parameter("u_song_time", 0.0)
-	roadMaterial.set_shader_parameter("u_beat_pulse", 0.0)
-	roadMaterial.set_shader_parameter("u_half_bar_pulse", 0.0)
-	roadMaterial.set_shader_parameter("u_vocal_env", 0.0)
-	roadMaterial.set_shader_parameter("u_floor_color", currentFloorColor)
-	roadMaterial.set_shader_parameter("u_accent_color", Color("45e0d2"))
-	roadMaterial.set_shader_parameter("u_ink_color", Color("edf5f4"))
-	roadMaterial.set_shader_parameter("u_narrow_weight", 0.0)
+	roadMaterial = null
 
 	introRoadMaterial = StandardMaterial3D.new()
 	introRoadMaterial.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
@@ -2582,8 +2627,7 @@ func setupWorld() -> void:
 	introRoadMaterial.metallic = 0.06
 	introRoadMaterial.albedo_color = currentFloorColor
 
-	plazaMaterial = ShaderMaterial.new()
-	plazaMaterial.shader = preload("res://Levels/WorldExecuteMe/PlazaInlay.gdshader")
+	plazaMaterial = null
 
 	rimCopingMaterial = StandardMaterial3D.new()
 	rimCopingMaterial.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
@@ -2601,8 +2645,7 @@ func setupWorld() -> void:
 	execIslandBorderMaterial.vertex_color_is_srgb = true
 	execIslandBorderMaterial.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	routeInkMaterial = ShaderMaterial.new()
-	routeInkMaterial.shader = ROUTE_INK_SHADER
+	routeInkMaterial = null
 
 	milestoneMaterial = makeMaterial(Color("e8ece6"), 0.18)
 
@@ -2634,7 +2677,9 @@ func setupWorld() -> void:
 	worldArt = load("res://Levels/WorldExecuteMe/WorldArt.gd").new()
 	worldArt.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(worldArt)
-	mvData = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/mv_direction.json")) as Dictionary
+	mvData = WEMRuntimeCache.getMvDirection()
+	if mvData.is_empty():
+		mvData = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/mv_direction.json")) as Dictionary
 	trackDesign = load("res://Levels/WorldExecuteMe/MVTrackDesign.gd").new()
 	trackDesign.build(mvData, duration)
 	mvDirection = load("res://Levels/WorldExecuteMe/MVDirection.gd").new()
@@ -2655,7 +2700,9 @@ func methodMaxArgs(targetObj: Object, methodName: String) -> int:
 
 func loadArtDirection() -> void:
 	artDirections.clear()
-	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/art_direction.json")) as Dictionary
+	var data: Dictionary = WEMRuntimeCache.getArtDirection()
+	if data.is_empty():
+		data = JSON.parse_string(FileAccess.get_file_as_string("res://Levels/WorldExecuteMe/art_direction.json")) as Dictionary
 	for item: Dictionary in data["stages"]:
 		var stage: Dictionary = item.duplicate()
 		for key: String in ["background", "floor", "obstacle", "ink", "accent", "line"]:
@@ -3118,7 +3165,7 @@ func inGap(time: float) -> bool:
 			return true
 	return false
 
-func buildRoute() -> void:
+func beginIncrementalBuildRoute() -> void:
 	points.clear()
 	segmentVelocities.clear()
 	segmentHalfWidths.clear()
@@ -3182,10 +3229,15 @@ func buildRoute() -> void:
 	voidMaterializePairs.clear()
 	roadPerformPairs.clear()
 	crownExclusions.clear()
+	mvDetails = null
+	mvStory = null
+	finishObject = null
+	subjectCacheBuilt = false
 	mvGameplay = load("res://Levels/WorldExecuteMe/LyricRoad.gd").new()
 	mvGameplay.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(mvGameplay)
-	mvGameplay.build(self)
+	# Phase 0: build Chapter 1 opening (0..28s) synchronously so StartPage & Ch.01 are 100% ready on Frame 1
+	mvGameplay.beginBuild(self, 28.0)
 
 	introDirection = pathDirection(0.0, 0)
 	introStart = START - introDirection * (SPEED * INTRO_SECONDS)
@@ -3195,37 +3247,144 @@ func buildRoute() -> void:
 	worldArt.setRouteSections(routeSections)
 	worldArt.buildWorld(points, turns, duration)
 
-	mvDetails = load("res://Levels/WorldExecuteMe/MVDetailWorld.gd").new()
-	mvDetails.process_mode = Node.PROCESS_MODE_PAUSABLE
-	add_child(mvDetails)
-	mvDetails.build(self, {"details": [mvData["details"][-1]]})
-
-	mvStory = load("res://Levels/WorldExecuteMe/MVStoryWorld.gd").new()
-	mvStory.process_mode = Node.PROCESS_MODE_PAUSABLE
-	add_child(mvStory)
-	mvStory.build(self, mvData)
-	mvStoryAcceptsRhythm = methodMaxArgs(mvStory, "updateWorld") >= 5
-	if is_instance_valid(mvGameplay) and mvGameplay.get("eraseStage") != null:
-		var erStage: Node = mvGameplay.get("eraseStage") as Node
-		if is_instance_valid(erStage) and erStage.has_method("ensureMouthCaches"):
-			erStage.call("ensureMouthCaches")
-
 	mvArchitecture = load("res://Levels/WorldExecuteMe/MVArchitecture.gd").new()
 	mvArchitecture.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(mvArchitecture)
-	mvArchitecture.build(self)
+	mvArchitecture.beginBuild(self, 3)
 	mvArchAcceptsRhythm = methodMaxArgs(mvArchitecture, "updateWorld") >= 4
 
-	buildJumps()
+	bgJumpGlowTex = JumpPadVisual.glowTexture()
+	bgBuiltJumpCount = 0
+	while bgBuiltJumpCount < airborneEvents.size() and float(airborneEvents[bgBuiltJumpCount]["start"]) <= 26.0:
+		buildJumpAtIndex(bgBuiltJumpCount, bgJumpGlowTex)
+		bgBuiltJumpCount += 1
 
-	finishObject = load("res://Levels/WorldExecuteMe/MVFinish.gd").new()
-	finishObject.process_mode = Node.PROCESS_MODE_PAUSABLE
-	road.add_child(finishObject)
-	finishObject.build(self)
+	collectibles.clear()
+	crownCheckpoints.clear()
+	bgBuiltDiamondCount = 0
+	buildDiamondCollectible(0, safeCollectibleTime(duration * 0.08))
+	bgBuiltDiamondCount = 1
 
-	buildCollectibles()
-	buildMilestones()
+	bgBuildStep = 0
+	bgBuildComplete = false
+	bgStartFramesWaited = 0
 	syncHeading()
+
+func stepBackgroundWorldBuild(budgetUsec: int = 8000) -> void:
+	if bgBuildComplete:
+		return
+	var startedUsec: int = Time.get_ticks_usec()
+	while not bgBuildComplete:
+		match bgBuildStep:
+			0:
+				var rem: int = -1 if budgetUsec < 0 else maxi(1000, budgetUsec - (Time.get_ticks_usec() - startedUsec))
+				if mvGameplay.stepBuildSurface(0.0, rem):
+					bgBuildStep = 1
+				elif budgetUsec > 0:
+					return
+			1:
+				var remStages: int = -1 if budgetUsec < 0 else maxi(1000, budgetUsec - (Time.get_ticks_usec() - startedUsec))
+				if mvGameplay.stepRemainingStages(remStages):
+					bgBuildStep = 2
+				elif budgetUsec > 0:
+					return
+			2:
+				mvDetails = load("res://Levels/WorldExecuteMe/MVDetailWorld.gd").new()
+				mvDetails.process_mode = Node.PROCESS_MODE_PAUSABLE
+				add_child(mvDetails)
+				mvDetails.build(self, {"details": [mvData["details"][-1]]})
+				bgBuildStep = 3
+			3:
+				bgPendingStoryScript = load("res://Levels/WorldExecuteMe/MVStoryWorld.gd") as Script
+				bgBuildStep = 4
+			4:
+				var storyNode: Node3D = bgPendingStoryScript.new()
+				bgPendingStoryScript = null
+				storyNode.process_mode = Node.PROCESS_MODE_PAUSABLE
+				add_child(storyNode)
+				storyNode.build(self, mvData)
+				mvStory = storyNode
+				mvStoryAcceptsRhythm = methodMaxArgs(mvStory, "updateWorld") >= 5
+				if is_instance_valid(mvGameplay) and mvGameplay.get("eraseStage") != null:
+					var erStage: Node = mvGameplay.get("eraseStage") as Node
+					if is_instance_valid(erStage) and erStage.has_method("ensureMouthCaches"):
+						erStage.call("ensureMouthCaches")
+				subjectCacheBuilt = false
+				bgBuildStep = 5
+			5:
+				var remArch: int = -1 if budgetUsec < 0 else maxi(1000, budgetUsec - (Time.get_ticks_usec() - startedUsec))
+				if mvArchitecture.stepBuild(remArch):
+					bgBuildStep = 6
+				elif budgetUsec > 0:
+					return
+			6:
+				if bgJumpGlowTex == null:
+					bgJumpGlowTex = JumpPadVisual.glowTexture()
+				while bgBuiltJumpCount < airborneEvents.size():
+					buildJumpAtIndex(bgBuiltJumpCount, bgJumpGlowTex)
+					bgBuiltJumpCount += 1
+					if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
+						return
+				if not is_instance_valid(cliffEdgeFunnel):
+					cliffEdgeFunnel = CliffEdgeFunnel.new()
+					road.add_child(cliffEdgeFunnel)
+					cliffEdgeFunnel.build(self)
+				bgBuildStep = 7
+			7:
+				finishObject = load("res://Levels/WorldExecuteMe/MVFinish.gd").new()
+				finishObject.process_mode = Node.PROCESS_MODE_PAUSABLE
+				road.add_child(finishObject)
+				finishObject.build(self)
+				bgBuildStep = 8
+			8:
+				var diamondFracs: Array[float] = [0.08, 0.17, 0.26, 0.35, 0.44, 0.53, 0.62, 0.71, 0.82, 0.91]
+				while bgBuiltDiamondCount < 10:
+					buildDiamondCollectible(bgBuiltDiamondCount, safeCollectibleTime(duration * diamondFracs[bgBuiltDiamondCount]))
+					bgBuiltDiamondCount += 1
+					if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
+						return
+				var crownTimes: Array[float] = [
+					clampf(73.26, 1.2, duration - 1.2),
+					clampf(159.16, 1.2, duration - 1.2),
+					safeCheckpointTime(minf(204.65, duration - 1.2)),
+				]
+				for cIdx: int in range(3):
+					buildCrownCheckpoint(cIdx, crownTimes[cIdx])
+				bgBuildStep = 9
+			9:
+				buildMilestones()
+				bgBuildComplete = true
+				if is_instance_valid(mvGameplay):
+					mvGameplay.updateWorld(songTime, 0.0)
+				if is_instance_valid(mvStory):
+					var vNow: float = vocalEnergy(songTime)
+					var rNow: Dictionary = computeRhythmState(songTime, vNow)
+					if mvStoryAcceptsRhythm:
+						mvStory.call("updateWorld", songTime, player.global_position, 0.0, vNow, rNow)
+					else:
+						mvStory.updateWorld(songTime, player.global_position, 0.0, vNow)
+				if is_instance_valid(mvDetails):
+					mvDetails.updateWorld(songTime, player.global_position, 0.0, vocalEnergy(songTime))
+				if isWebProfileActive():
+					queueWebShaderPrewarmFrom(self)
+				return
+		if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
+			return
+
+func ensureWorldFullyBuilt() -> void:
+	if bgBuildComplete:
+		return
+	stepBackgroundWorldBuild(-1)
+
+func ensureWorldBuiltUpTo(targetTime: float) -> void:
+	if bgBuildComplete:
+		return
+	if targetTime >= 16.0:
+		ensureWorldFullyBuilt()
+
+func buildRoute() -> void:
+	beginIncrementalBuildRoute()
+	ensureWorldFullyBuilt()
 
 func clipObstaclePolygon(polygon: PackedVector2Array, clearance: float = -1.0) -> Array[PackedVector2Array]:
 	return routeTable.clipObstaclePolygon(polygon, clearance)
@@ -4606,23 +4765,32 @@ func buildExecIslandOuterBorders() -> void:
 			"borderEdgeCount": emittedEdges,
 		})
 
-func registerFloorSurface(face: PackedVector3Array) -> void:
+func registerFloorTriangle(a: Vector3, b: Vector3, c: Vector3) -> void:
 	var index: int = floorSurfaces.size()
-	floorSurfaces.append(face)
-	var minX: float = minf(face[0].x, minf(face[1].x, face[2].x)) - 0.0001
-	var maxX: float = maxf(face[0].x, maxf(face[1].x, face[2].x)) + 0.0001
-	var minZ: float = minf(face[0].z, minf(face[1].z, face[2].z)) - 0.0001
-	var maxZ: float = maxf(face[0].z, maxf(face[1].z, face[2].z)) + 0.0001
+	floorSurfaces.append(PackedVector3Array([a, b, c]))
+	var minX: float = minf(a.x, minf(b.x, c.x)) - 0.0001
+	var maxX: float = maxf(a.x, maxf(b.x, c.x)) + 0.0001
+	var minZ: float = minf(a.z, minf(b.z, c.z)) - 0.0001
+	var maxZ: float = maxf(a.z, maxf(b.z, c.z)) + 0.0001
 	floorSurfaceBounds.append(minX)
 	floorSurfaceBounds.append(maxX)
 	floorSurfaceBounds.append(minZ)
 	floorSurfaceBounds.append(maxZ)
-	for x: int in range(int(floor(minX / 4.0)), int(floor(maxX / 4.0)) + 1):
-		for z: int in range(int(floor(minZ / 4.0)), int(floor(maxZ / 4.0)) + 1):
+	var x0: int = int(floor(minX * 0.25))
+	var x1: int = int(floor(maxX * 0.25)) + 1
+	var z0: int = int(floor(minZ * 0.25))
+	var z1: int = int(floor(maxZ * 0.25)) + 1
+	for x: int in range(x0, x1):
+		for z: int in range(z0, z1):
 			var key: Vector2i = Vector2i(x, z)
-			if not floorSurfaceGrid.has(key):
-				floorSurfaceGrid[key] = []
-			floorSurfaceGrid[key].append(index)
+			var bucket: Variant = floorSurfaceGrid.get(key, null)
+			if bucket == null:
+				floorSurfaceGrid[key] = [index]
+			else:
+				(bucket as Array).append(index)
+
+func registerFloorSurface(face: PackedVector3Array) -> void:
+	registerFloorTriangle(face[0], face[1], face[2])
 
 func floorSurfaceAt(position: Vector3) -> Dictionary:
 	var hit: Dictionary = {}
@@ -4694,108 +4862,111 @@ func buildFloorPart(from: Vector3, to: Vector3, time: float, extendStart: bool, 
 func buildJumps() -> void:
 	var glow: GradientTexture2D = JumpPadVisual.glowTexture()
 	for index: int in range(airborneEvents.size()):
-		var ev: Dictionary = airborneEvents[index]
-		var evId: String = str(ev["id"])
-		var evKind: String = str(ev["kind"])
-		var startTime: float = float(ev["start"])
-		var gapStart: float = float(ev["gapStart"])
-		var isDirectDrop: bool = evKind == "drop" or ((evKind == "island_hop" or evKind == "alone_hop") and float(ev["launchVelocity"]) <= 0.001)
-		var triggerTime: float = gapStart if isDirectDrop else startTime
-		var start: Vector3 = routePosition(triggerTime)
-		var padHalfW: float = float(ev["padHalfWidth"])
-		var padWidth: float = maxf(3.6, padHalfW * 2.0)
-		var segIdx: int = mini(turns.bsearch(startTime), segmentVelocities.size() - 1)
-		var segVel: Vector3 = segmentVelocities[segIdx]
-		var padYaw: float = atan2(segVel.x, segVel.z)
-
-		var area: BaseTrigger = BaseTrigger.new()
-		area.name = "DropEdge%02d_%s" % [index, evId] if evKind == "drop" else ("PillarHopEdge%02d_%s" % [index, evId] if evKind == "pillar_hop" else ("AloneHopEdge%02d_%s" % [index, evId] if evKind == "alone_hop" else ("IslandDropEdge%02d_%s" % [index, evId] if isDirectDrop else "JumpPad%02d_%s" % [index, evId])))
-		area.position = start
-		area.rotation.y = padYaw
-		area.collision_layer = 0
-		area.collision_mask = 1
-		area.oneShot = true
-		area.set_meta("half_width", padHalfW)
-		area.set_meta("event_id", evId)
-		area.set_meta("event_kind", evKind)
-		area.set_meta("seg_dir", segIdx % 2)
-		area.set_meta("ev_start", startTime)
-		area.set_meta("ev_end", float(ev["end"]))
-		area.set_meta("gap_start", gapStart)
-		if evKind == "island_hop" or evKind == "pillar_hop" or evKind == "alone_hop" or evKind == "drop":
-			# Swept heading-aligned launch prevents sideways/off-cliff false triggers
-			area.monitoring = false
-		var collision: CollisionShape3D = CollisionShape3D.new()
-		var shape: BoxShape3D = BoxShape3D.new()
-		shape.size = Vector3(padWidth, 2.2, 0.36)
-		collision.shape = shape
-		area.add_child(collision)
-
-		var behaviorNode: Node
-		if isDirectDrop:
-			behaviorNode = DropTriggerBehavior.new()
-		else:
-			var jumpComp: Node = load("res://#Template/[Scripts]/Trigger/Jump.gd").new()
-			jumpComp.power = player.mass * float(ev["launchVelocity"])
-			behaviorNode = jumpComp
-		area.add_child(behaviorNode)
-		area.triggered.connect(onJumpLaunched.bind(index))
-		road.add_child(area)
-		jumpPads.append(area)
-		jumpComponents.append(behaviorNode)
-		jumpRecords.append({
-			"id": evId,
-			"kind": evKind,
-			"launched": false,
-			"landed": false,
-			"maximum_height": 0.0,
-			"maximum_drop": 0.0,
-			"start_y": float(ev["startY"]),
-			"end_y": float(ev["endY"]),
-		})
-
-		var padSurf: Dictionary = floorSurfaceAt(routePosition(maxf(0.0, gapStart - 0.04)))
-		var padFloorY: float = float(padSurf["position"].y) if not padSurf.is_empty() else (float(ev["startY"]) - 0.5)
-		if evKind == "drop":
-			# Restrained paragraph-matched open-mouth cliff lip guide (flanks frame a clear forward exit chute)
-			var cliffHolder: Node3D = Node3D.new()
-			cliffHolder.name = "CliffDropEdgeVisual%02d_%s" % [index, evId]
-			var lipPos: Vector3 = routePosition(gapStart)
-			cliffHolder.position = Vector3(lipPos.x, padFloorY, lipPos.z)
-			cliffHolder.rotation.y = PI * 0.25
-			road.add_child(cliffHolder)
-			if evId == "E03":
-				dropDeckCliffVisual = cliffHolder
-				dropDeckCliffBaseY = padFloorY
-			var dropTheme: Dictionary = artDirectionAt(startTime)
-			var dropBg: Color = dropTheme.get("background", Color("0c121a")) as Color
-			var isBrightPaper: bool = dropBg.get_luminance() > 0.55
-			var dropAccent: Color = Color("3f9688") if (evId == "E04B" or evId == "E04C") else (Color("c48f48") if evId == "E04A" else (Color("45e0d2") if evId == "E01" else (Color("f0b857") if evId == "E03" else (Color("e67346") if evId == "E13" else Color("5cc9d9")))))
-			var dropMat: StandardMaterial3D = makeMaterial(dropAccent, 0.35 if isBrightPaper else 1.05)
-			var dropTrimMat: StandardMaterial3D = makeMaterial((dropTheme.get("obstacle", Color("324256")) as Color).darkened(0.18), 0.08 if isBrightPaper else 0.16)
-			var wingSpan: float = 0.72 if evId == "E13" else maxf(0.45, padHalfW - 1.15)
-			for sideSign: float in [-1.0, 1.0]:
-				var wingCenterX: float = sideSign * (1.15 + wingSpan * 0.5)
-				var lipWing: MeshInstance3D = box(cliffHolder, Vector3(wingCenterX, -0.018, -0.06), Vector3(wingSpan, 0.044, 0.12), dropMat)
-				lipWing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				var bevelWing: MeshInstance3D = box(cliffHolder, Vector3(wingCenterX, -0.17, 0.05), Vector3(wingSpan, 0.28, 0.07), dropTrimMat)
-				bevelWing.rotation.x = deg_to_rad(24.0)
-				bevelWing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				var downArrow: MeshInstance3D = box(cliffHolder, Vector3(sideSign * 0.42, -0.36, 0.24), Vector3(0.075, 0.56, 0.075), dropMat)
-				downArrow.rotation.z = sideSign * 0.34
-				downArrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		elif not isDirectDrop and evKind != "pillar_hop" and evKind != "alone_hop":
-			var padHolder: JumpPadVisual = JumpPadVisual.new()
-			padHolder.name = "JumpPadVisual%02d_%s" % [index, evId]
-			padHolder.position = Vector3(start.x, padFloorY, start.z)
-			padHolder.rotation.y = padYaw
-			road.add_child(padHolder)
-			var isWhiteGroundPad: bool = evId == "E02" or evId == "E04D"
-			padHolder.build(self, glow, isWhiteGroundPad)
-			jumpPadVisuals[index] = padHolder
+		buildJumpAtIndex(index, glow)
 	cliffEdgeFunnel = CliffEdgeFunnel.new()
 	road.add_child(cliffEdgeFunnel)
 	cliffEdgeFunnel.build(self)
+
+func buildJumpAtIndex(index: int, glow: GradientTexture2D) -> void:
+	var ev: Dictionary = airborneEvents[index]
+	var evId: String = str(ev["id"])
+	var evKind: String = str(ev["kind"])
+	var startTime: float = float(ev["start"])
+	var gapStart: float = float(ev["gapStart"])
+	var isDirectDrop: bool = evKind == "drop" or ((evKind == "island_hop" or evKind == "alone_hop") and float(ev["launchVelocity"]) <= 0.001)
+	var triggerTime: float = gapStart if isDirectDrop else startTime
+	var start: Vector3 = routePosition(triggerTime)
+	var padHalfW: float = float(ev["padHalfWidth"])
+	var padWidth: float = maxf(3.6, padHalfW * 2.0)
+	var segIdx: int = mini(turns.bsearch(startTime), segmentVelocities.size() - 1)
+	var segVel: Vector3 = segmentVelocities[segIdx]
+	var padYaw: float = atan2(segVel.x, segVel.z)
+
+	var area: BaseTrigger = BaseTrigger.new()
+	area.name = "DropEdge%02d_%s" % [index, evId] if evKind == "drop" else ("PillarHopEdge%02d_%s" % [index, evId] if evKind == "pillar_hop" else ("AloneHopEdge%02d_%s" % [index, evId] if evKind == "alone_hop" else ("IslandDropEdge%02d_%s" % [index, evId] if isDirectDrop else "JumpPad%02d_%s" % [index, evId])))
+	area.position = start
+	area.rotation.y = padYaw
+	area.collision_layer = 0
+	area.collision_mask = 1
+	area.oneShot = true
+	area.set_meta("half_width", padHalfW)
+	area.set_meta("event_id", evId)
+	area.set_meta("event_kind", evKind)
+	area.set_meta("seg_dir", segIdx % 2)
+	area.set_meta("ev_start", startTime)
+	area.set_meta("ev_end", float(ev["end"]))
+	area.set_meta("gap_start", gapStart)
+	if evKind == "island_hop" or evKind == "pillar_hop" or evKind == "alone_hop" or evKind == "drop":
+		# Swept heading-aligned launch prevents sideways/off-cliff false triggers
+		area.monitoring = false
+	var collision: CollisionShape3D = CollisionShape3D.new()
+	var shape: BoxShape3D = BoxShape3D.new()
+	shape.size = Vector3(padWidth, 2.2, 0.36)
+	collision.shape = shape
+	area.add_child(collision)
+
+	var behaviorNode: Node
+	if isDirectDrop:
+		behaviorNode = DropTriggerBehavior.new()
+	else:
+		var jumpComp: Node = load("res://#Template/[Scripts]/Trigger/Jump.gd").new()
+		jumpComp.power = player.mass * float(ev["launchVelocity"])
+		behaviorNode = jumpComp
+	area.add_child(behaviorNode)
+	area.triggered.connect(onJumpLaunched.bind(index))
+	road.add_child(area)
+	jumpPads.append(area)
+	jumpComponents.append(behaviorNode)
+	jumpRecords.append({
+		"id": evId,
+		"kind": evKind,
+		"launched": false,
+		"landed": false,
+		"maximum_height": 0.0,
+		"maximum_drop": 0.0,
+		"start_y": float(ev["startY"]),
+		"end_y": float(ev["endY"]),
+	})
+
+	var padSurf: Dictionary = floorSurfaceAt(routePosition(maxf(0.0, gapStart - 0.04)))
+	var padFloorY: float = float(padSurf["position"].y) if not padSurf.is_empty() else (float(ev["startY"]) - 0.5)
+	if evKind == "drop":
+		# Restrained paragraph-matched open-mouth cliff lip guide (flanks frame a clear forward exit chute)
+		var cliffHolder: Node3D = Node3D.new()
+		cliffHolder.name = "CliffDropEdgeVisual%02d_%s" % [index, evId]
+		var lipPos: Vector3 = routePosition(gapStart)
+		cliffHolder.position = Vector3(lipPos.x, padFloorY, lipPos.z)
+		cliffHolder.rotation.y = PI * 0.25
+		road.add_child(cliffHolder)
+		if evId == "E03":
+			dropDeckCliffVisual = cliffHolder
+			dropDeckCliffBaseY = padFloorY
+		var dropTheme: Dictionary = artDirectionAt(startTime)
+		var dropBg: Color = dropTheme.get("background", Color("0c121a")) as Color
+		var isBrightPaper: bool = dropBg.get_luminance() > 0.55
+		var dropAccent: Color = Color("3f9688") if (evId == "E04B" or evId == "E04C") else (Color("c48f48") if evId == "E04A" else (Color("45e0d2") if evId == "E01" else (Color("f0b857") if evId == "E03" else (Color("e67346") if evId == "E13" else Color("5cc9d9")))))
+		var dropMat: StandardMaterial3D = makeMaterial(dropAccent, 0.35 if isBrightPaper else 1.05)
+		var dropTrimMat: StandardMaterial3D = makeMaterial((dropTheme.get("obstacle", Color("324256")) as Color).darkened(0.18), 0.08 if isBrightPaper else 0.16)
+		var wingSpan: float = 0.72 if evId == "E13" else maxf(0.45, padHalfW - 1.15)
+		for sideSign: float in [-1.0, 1.0]:
+			var wingCenterX: float = sideSign * (1.15 + wingSpan * 0.5)
+			var lipWing: MeshInstance3D = box(cliffHolder, Vector3(wingCenterX, -0.018, -0.06), Vector3(wingSpan, 0.044, 0.12), dropMat)
+			lipWing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var bevelWing: MeshInstance3D = box(cliffHolder, Vector3(wingCenterX, -0.17, 0.05), Vector3(wingSpan, 0.28, 0.07), dropTrimMat)
+			bevelWing.rotation.x = deg_to_rad(24.0)
+			bevelWing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var downArrow: MeshInstance3D = box(cliffHolder, Vector3(sideSign * 0.42, -0.36, 0.24), Vector3(0.075, 0.56, 0.075), dropMat)
+			downArrow.rotation.z = sideSign * 0.34
+			downArrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elif not isDirectDrop and evKind != "pillar_hop" and evKind != "alone_hop":
+		var padHolder: JumpPadVisual = JumpPadVisual.new()
+		padHolder.name = "JumpPadVisual%02d_%s" % [index, evId]
+		padHolder.position = Vector3(start.x, padFloorY, start.z)
+		padHolder.rotation.y = padYaw
+		road.add_child(padHolder)
+		var isWhiteGroundPad: bool = evId == "E02" or evId == "E04D"
+		padHolder.build(self, glow, isWhiteGroundPad)
+		jumpPadVisuals[index] = padHolder
 
 func boxClearsAllRouteSegments(centerXZ: Vector2, halfSizeXZ: Vector2, minClearance: float) -> bool:
 	var minX: float = centerXZ.x - halfSizeXZ.x
@@ -5573,12 +5744,17 @@ func makeMilestoneTextSpec(fontRes: Font, txt: String, targetHeight: float, targ
 	var cacheKey: String = "%s_%.3f_%.3f" % [txt, targetHeight, targetDepth]
 	if milestoneTextSpecCache.has(cacheKey):
 		return milestoneTextSpecCache[cacheKey] as Dictionary
+	var baked: Dictionary = WEMRuntimeCache.getBakedMilestoneSpec(cacheKey)
+	if not baked.is_empty():
+		milestoneTextSpecCache[cacheKey] = baked
+		return baked
 	var text: TextMesh = TextMesh.new()
 	text.font = fontRes
 	text.text = txt
 	text.font_size = 128
 	text.depth = targetDepth
 	text.pixel_size = 0.02
+	text.curve_step = 2.0
 	var rawAabb: AABB = text.get_aabb()
 	var rawH: float = maxf(rawAabb.size.y, 0.01)
 	text.pixel_size = 0.02 * (targetHeight / rawH)
@@ -6134,7 +6310,7 @@ func buildMilestones() -> void:
 				crownExclusions.append({"center": Vector2(anchorXZ.x, anchorXZ.z), "radius": 2.4})
 
 		var textSpec: Dictionary = makeMilestoneTextSpec(fontRes, "%d%%" % percent, targetHeight, targetDepth)
-		var textMesh: TextMesh = textSpec["mesh"]
+		var textMesh: Mesh = textSpec["mesh"] as Mesh
 		var textCenter: Vector3 = textSpec["center"]
 
 		var label: MeshInstance3D = MeshInstance3D.new()
@@ -6147,6 +6323,7 @@ func buildMilestones() -> void:
 		label.visibility_range_end = 155.0
 		label.visibility_range_end_margin = 16.0
 		road.add_child(label)
+		label.set_meta("is_milestone_text", true)
 		label.set_meta("percentage", percent)
 		label.set_meta("song_time", time)
 		label.set_meta("target_height", targetHeight)
@@ -6171,6 +6348,7 @@ func buildMilestones() -> void:
 			backLabel.visibility_range_end = 155.0
 			backLabel.visibility_range_end_margin = 16.0
 			road.add_child(backLabel)
+			backLabel.set_meta("is_milestone_text", true)
 			fadeParts.append(backLabel)
 
 func updateMilestoneFades(time: float) -> void:
@@ -6181,7 +6359,7 @@ func updateMilestoneFades(time: float) -> void:
 		sign["alpha"] = alpha
 		for part: MeshInstance3D in sign["parts"]:
 			part.visible = alpha > 0.0
-			if alpha > 0.0 and alpha < 1.0 and part.mesh is TextMesh:
+			if alpha > 0.0 and alpha < 1.0 and (part.mesh is TextMesh or bool(part.get_meta("is_milestone_text", false))):
 				part.visible = part.global_basis.z.dot(camera.global_position - part.global_position) > 0.0
 			var mat: StandardMaterial3D = part.material_override
 			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if alpha < 1.0 else BaseMaterial3D.TRANSPARENCY_DISABLED
@@ -6601,6 +6779,10 @@ func advanceManualPosition(time: float) -> void:
 	seatPlayerOnSlope(time)
 
 func loadVocalAnalysis() -> void:
+	var cachedEnv: PackedFloat32Array = WEMRuntimeCache.getVocalEnvelope()
+	if not cachedEnv.is_empty():
+		vocalEnvelope = cachedEnv
+		return
 	var path: String = "res://Levels/WorldExecuteMe/vocal_events.json"
 	if not FileAccess.file_exists(path):
 		return
@@ -6608,13 +6790,16 @@ func loadVocalAnalysis() -> void:
 	if parsed is Dictionary:
 		var envelope: Variant = (parsed as Dictionary).get("envelope", [])
 		if envelope is Array:
-			vocalEnvelope = envelope
+			var arr: Array = envelope as Array
+			vocalEnvelope.resize(arr.size())
+			for i: int in range(arr.size()):
+				vocalEnvelope[i] = float((arr[i] as Dictionary).get("strength", 0.0))
 
 func vocalEnergy(time: float) -> float:
 	if vocalEnvelope.is_empty():
 		return 0.0
 	var index: int = clampi(int(time * 20.0), 0, vocalEnvelope.size() - 1)
-	return float(vocalEnvelope[index].get("strength", 0.0))
+	return vocalEnvelope[index]
 
 func computeAspectAdjustedFov(baseFov: float) -> float:
 	var aspect: float = currentViewportAspect()
@@ -7261,10 +7446,11 @@ func applyStageAtmosphere(time: float, lerpFactor: float, voice: float, rhythm: 
 		roadMaterial.set_shader_parameter("u_narrow_weight", narrowW)
 	if introRoadMaterial:
 		introRoadMaterial.albedo_color = currentFloorColor
-	plazaMaterial.set_shader_parameter("floorTint", currentFloorColor)
-	plazaMaterial.set_shader_parameter("trimTint", accentCol)
-	plazaMaterial.set_shader_parameter("beat", beatPulse)
-	plazaMaterial.set_shader_parameter("songTime", time)
+	if plazaMaterial:
+		plazaMaterial.set_shader_parameter("floorTint", currentFloorColor)
+		plazaMaterial.set_shader_parameter("trimTint", accentCol)
+		plazaMaterial.set_shader_parameter("beat", beatPulse)
+		plazaMaterial.set_shader_parameter("songTime", time)
 	if rimCopingMaterial:
 		var copingTarget: Color = accentCol.lerp(inkCol, 0.18)
 		if narrowW > 0.001:
@@ -7869,11 +8055,13 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 	updateMilestoneFades(songTime)
 	var rhythm: Dictionary = computeRhythmState(songTime, voice)
 	lastRhythmState = rhythm
-	if mvStoryAcceptsRhythm:
-		mvStory.call("updateWorld", songTime, player.global_position, delta, voice, rhythm)
-	else:
-		mvStory.updateWorld(songTime, player.global_position, delta, voice)
-	var storyShot: Dictionary = mvStory.cameraState(songTime)
+	var storyShot: Dictionary = {"countStep": -1, "zoomMultiplier": 1.0, "fovDelta": 0.0, "heightDelta": 0.0, "focusWeight": 0.0, "executionRed": 0.0}
+	if is_instance_valid(mvStory):
+		if mvStoryAcceptsRhythm:
+			mvStory.call("updateWorld", songTime, player.global_position, delta, voice, rhythm)
+		else:
+			mvStory.updateWorld(songTime, player.global_position, delta, voice)
+		storyShot = mvStory.cameraState(songTime)
 	var visualTheme: Dictionary = artDirectionAt(songTime)
 	var mvShot: Dictionary = mvDirection.cameraState(songTime)
 	var themeIndex: int = artDirections.find(visualTheme)
@@ -8195,11 +8383,13 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 		var record: Dictionary = jumpRecords[index]
 		var elapsed: float = songTime - float(record["launch_song_time"]) if record["launched"] else -1.0
 		jumpPadVisuals[index].updateLight(elapsed)
-	if mvArchAcceptsRhythm:
-		mvArchitecture.call("updateWorld", songTime, player.global_position, voice, rhythm)
-	else:
-		mvArchitecture.updateWorld(songTime, player.global_position, voice)
-	mvDetails.updateWorld(songTime, player.global_position, delta, voice)
+	if is_instance_valid(mvArchitecture):
+		if mvArchAcceptsRhythm:
+			mvArchitecture.call("updateWorld", songTime, player.global_position, voice, rhythm)
+		else:
+			mvArchitecture.updateWorld(songTime, player.global_position, voice)
+	if is_instance_valid(mvDetails):
+		mvDetails.updateWorld(songTime, player.global_position, delta, voice)
 	if is_instance_valid(finishObject) and finishObject.has_method("updateDeterministic"):
 		finishObject.call("updateDeterministic", songTime)
 	mvDirection.storyRed = float(storyShot["executionRed"])
@@ -8261,6 +8451,15 @@ func prewarmWebAudioSamples() -> void:
 	for st: AudioStream in streams:
 		if st != null and not AudioServer.is_stream_registered_as_sample(st):
 			AudioServer.register_stream_as_sample(st)
+	if OS.has_feature("web") and not webMusicStreamId.is_empty():
+		var bridge: Variant = getWebAudioBridge()
+		if bridge != null:
+			JavaScriptBridge.eval("if(window.__wemAudio&&window.__wemAudio.bindMusicStream){window.__wemAudio.bindMusicStream(%s)}" % JSON.stringify(webMusicStreamId), true)
+
+func isWebMusicReady() -> bool:
+	if not OS.has_feature("web") or webMusicStreamId.is_empty():
+		return true
+	return bool(JavaScriptBridge.eval("!(window.__wemAudio&&typeof window.__wemAudio.isMusicReady==='function')||window.__wemAudio.isMusicReady()", true))
 
 func unlockWebAudioOnGesture() -> void:
 	if webAudioUnlocked or not isWebProfileActive():
@@ -8283,21 +8482,58 @@ func unlockWebAudioOnGesture() -> void:
 			probe.queue_free()
 	)
 
-func startWebShaderPrewarm() -> void:
-	if not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
+func isMaterialLitForPrewarm(mat: Material) -> bool:
+	if mat is StandardMaterial3D:
+		return (mat as StandardMaterial3D).shading_mode != BaseMaterial3D.SHADING_MODE_UNSHADED
+	if mat is ShaderMaterial:
+		var sh: Shader = (mat as ShaderMaterial).shader
+		if sh != null:
+			var codeStr: String = sh.code
+			if codeStr.find("unshaded") >= 0:
+				return false
+	return true
+
+func ensureWebPrewarmRig() -> void:
+	if not is_instance_valid(camera):
 		return
-	finishWebShaderPrewarm()
-	var seenShaders: Dictionary = {}
-	var seenStd: Dictionary = {}
-	var meshEntries: Array[Dictionary] = []
-	var mmEntries: Array[Dictionary] = []
-	var prewarmedMeshShadow: bool = false
-	var prewarmedMMShadow: bool = false
-	var stack: Array[Node] = [self]
+	if webPrewarmMesh == null:
+		var st: SurfaceTool = SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0.0, 0.0))
+		st.set_uv2(Vector2(1.0, 0.0))
+		st.set_color(Color.WHITE)
+		st.add_vertex(Vector3(0.0, 0.0, 0.0))
+		st.add_vertex(Vector3(0.0005, 0.0, 0.0))
+		st.add_vertex(Vector3(0.0, 0.0005, 0.0))
+		webPrewarmMesh = st.commit()
+	if not is_instance_valid(webPrewarmRig):
+		webPrewarmRig = Node3D.new()
+		webPrewarmRig.name = "WebShaderPrewarmRig"
+		webPrewarmRig.position = Vector3(0.0, 0.0, -3.5)
+		camera.add_child(webPrewarmRig)
+		if is_instance_valid(playerLight) and playerLight.visible:
+			webPrewarmOmniLight = OmniLight3D.new()
+			webPrewarmOmniLight.name = "WebPrewarmOmniLight"
+			webPrewarmOmniLight.omni_range = 8.0
+			webPrewarmOmniLight.light_energy = 0.001
+			webPrewarmOmniLight.shadow_enabled = false
+			webPrewarmRig.add_child(webPrewarmOmniLight)
+		else:
+			webPrewarmOmniLight = null
+
+func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
+	if not is_instance_valid(rootNode) or not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
+		return
 	var lightNode: DirectionalLight3D = get_node_or_null("BasicOBJ_Group/DirectionalLight3D") as DirectionalLight3D
 	var shadowsActive: bool = is_instance_valid(lightNode) and lightNode.shadow_enabled
+	var prewarmedMeshShadow: bool = webPrewarmSeenStd.has("__mesh_shadow")
+	var prewarmedMMShadow: bool = webPrewarmSeenStd.has("__mm_shadow")
+	var stack: Array[Node] = [rootNode]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
+		if n == webPrewarmRig:
+			continue
 		if n is GeometryInstance3D:
 			var g: GeometryInstance3D = n as GeometryInstance3D
 			var castsShadow: bool = shadowsActive and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -8324,13 +8560,9 @@ func startWebShaderPrewarm() -> void:
 					var sm: ShaderMaterial = mat as ShaderMaterial
 					if sm.shader != null:
 						var key: String = "%d_%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0, 1 if castsShadow else 0]
-						if not seenShaders.has(key):
-							seenShaders[key] = true
-							var entry: Dictionary = {"mat": sm, "shadow": castsShadow}
-							if isMM:
-								mmEntries.append(entry)
-							else:
-								meshEntries.append(entry)
+						if not webPrewarmSeenShaders.has(key):
+							webPrewarmSeenShaders[key] = true
+							webPrewarmQueue.append({"mat": sm, "shadow": castsShadow, "isMM": isMM, "lit": isMaterialLitForPrewarm(sm)})
 				elif mat is StandardMaterial3D:
 					var sm3: StandardMaterial3D = mat as StandardMaterial3D
 					var stdKey: String = "%d_%d_%d_%d_%d_%d_%d" % [
@@ -8342,95 +8574,133 @@ func startWebShaderPrewarm() -> void:
 						1 if sm3.albedo_texture != null else 0,
 						1 if isMM else 0,
 					]
-					if not seenStd.has(stdKey):
-						seenStd[stdKey] = true
+					if not webPrewarmSeenStd.has(stdKey):
+						webPrewarmSeenStd[stdKey] = true
 						var wantShadow: bool = false
 						if castsShadow and sm3.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
 							if isMM and not prewarmedMMShadow:
 								prewarmedMMShadow = true
+								webPrewarmSeenStd["__mm_shadow"] = true
 								wantShadow = true
 							elif not isMM and not prewarmedMeshShadow:
 								prewarmedMeshShadow = true
+								webPrewarmSeenStd["__mesh_shadow"] = true
 								wantShadow = true
-						var stdEntry: Dictionary = {"mat": sm3, "shadow": wantShadow}
-						if isMM:
-							mmEntries.append(stdEntry)
-						else:
-							meshEntries.append(stdEntry)
+						webPrewarmQueue.append({"mat": sm3, "shadow": wantShadow, "isMM": isMM, "lit": isMaterialLitForPrewarm(sm3)})
 		for ch: Node in n.get_children():
 			stack.append(ch)
+
+func startWebShaderPrewarm() -> void:
+	if not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
+		return
+	finishWebShaderPrewarm()
+	webPrewarmSeenShaders.clear()
+	webPrewarmSeenStd.clear()
+	webPrewarmQueue.clear()
+	queueWebShaderPrewarmFrom(self)
 	for fadeShade: int in [int(BaseMaterial3D.SHADING_MODE_PER_PIXEL), int(BaseMaterial3D.SHADING_MODE_UNSHADED)]:
 		var fKey: String = "%d_%d_1_0_0_0_0" % [fadeShade, int(BaseMaterial3D.TRANSPARENCY_ALPHA)]
-		if not seenStd.has(fKey):
-			seenStd[fKey] = true
+		if not webPrewarmSeenStd.has(fKey):
+			webPrewarmSeenStd[fKey] = true
 			var synth: StandardMaterial3D = StandardMaterial3D.new()
 			synth.shading_mode = fadeShade as BaseMaterial3D.ShadingMode
 			synth.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			synth.cull_mode = BaseMaterial3D.CULL_DISABLED
 			synth.emission_enabled = true
 			synth.albedo_color = Color(1.0, 1.0, 1.0, 0.5)
-			meshEntries.append({"mat": synth, "shadow": false})
-	if not meshEntries.is_empty() or not mmEntries.is_empty():
-		var st: SurfaceTool = SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		st.set_normal(Vector3.UP)
-		st.set_uv(Vector2(0.0, 0.0))
-		st.set_uv2(Vector2(1.0, 0.0))
-		st.set_color(Color.WHITE)
-		st.add_vertex(Vector3(0.0, 0.0, 0.0))
-		st.add_vertex(Vector3(0.0005, 0.0, 0.0))
-		st.add_vertex(Vector3(0.0, 0.0005, 0.0))
-		var tinyMesh: ArrayMesh = st.commit()
-		webPrewarmRig = Node3D.new()
-		webPrewarmRig.name = "WebShaderPrewarmRig"
-		webPrewarmRig.position = Vector3(0.0, 0.0, -3.5)
-		camera.add_child(webPrewarmRig)
-		if is_instance_valid(playerLight) and playerLight.visible:
-			webPrewarmOmniLight = OmniLight3D.new()
-			webPrewarmOmniLight.name = "WebPrewarmOmniLight"
-			webPrewarmOmniLight.omni_range = 8.0
-			webPrewarmOmniLight.light_energy = 0.001
-			webPrewarmOmniLight.shadow_enabled = false
-			webPrewarmRig.add_child(webPrewarmOmniLight)
-		else:
-			webPrewarmOmniLight = null
-		for i: int in range(meshEntries.size()):
-			var entry: Dictionary = meshEntries[i]
-			var q: MeshInstance3D = MeshInstance3D.new()
-			q.mesh = tinyMesh
-			q.material_override = entry["mat"] as Material
-			q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(entry["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			q.extra_cull_margin = 100.0
-			q.position = Vector3(float(i % 12) * 0.001, float(i / 12) * 0.001, 0.0)
-			webPrewarmRig.add_child(q)
-		for j: int in range(mmEntries.size()):
-			var mmEntry: Dictionary = mmEntries[j]
-			var mm: MultiMesh = MultiMesh.new()
-			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_colors = true
-			mm.use_custom_data = true
-			mm.mesh = tinyMesh
-			mm.instance_count = 1
-			mm.set_instance_transform(0, Transform3D.IDENTITY)
-			mm.set_instance_color(0, Color.WHITE)
-			mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
-			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
-			mmi.multimesh = mm
-			mmi.material_override = mmEntry["mat"] as Material
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(mmEntry["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mmi.extra_cull_margin = 100.0
-			mmi.position = Vector3(float(j % 12) * 0.001, -0.01 - float(j / 12) * 0.001, 0.0)
-			webPrewarmRig.add_child(mmi)
-	if is_instance_valid(mvDirection):
-		mvDirection.set("forcePrewarmPost", true)
-		if mvDirectionAcceptsRhythm:
-			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
-		else:
-			mvDirection.call("updateWorld", songTime, 0.0)
-	webPrewarmFramesLeft = 3 if is_instance_valid(webPrewarmOmniLight) else 2
+			webPrewarmQueue.append({"mat": synth, "shadow": false, "isMM": false, "lit": fadeShade != int(BaseMaterial3D.SHADING_MODE_UNSHADED)})
+	# Defer actual WebGL program compilation until AFTER StartPage renders its first frames
+	webPrewarmPostPending = true
+	webPrewarmPostFrames = 0
+	webPrewarmCooldown = 3
+	webPrewarmFramesLeft = 0
+
+func isWebShaderPrewarmActive() -> bool:
+	return not webPrewarmQueue.is_empty() or is_instance_valid(webPrewarmActiveNode) or webPrewarmPostPending or webPrewarmPostFrames > 0 or webPrewarmFramesLeft > 0
+
+func stepWebShaderPrewarm() -> void:
+	if not isWebProfileActive() or DisplayServer.get_name() == "headless" or not is_instance_valid(camera):
+		return
+	if webPrewarmCooldown > 0:
+		webPrewarmCooldown -= 1
+		return
+	if webPrewarmPostFrames > 0:
+		webPrewarmPostFrames -= 1
+		if webPrewarmPostFrames <= 0 and is_instance_valid(mvDirection) and bool(mvDirection.get("forcePrewarmPost")):
+			mvDirection.set("forcePrewarmPost", false)
+			applyPerformanceProfile()
+		return
+	if is_instance_valid(webPrewarmActiveNode):
+		if webPrewarmActiveNeedsOmniOff and is_instance_valid(webPrewarmOmniLight):
+			webPrewarmOmniLight.visible = false
+			webPrewarmActiveNeedsOmniOff = false
+			return
+		webPrewarmActiveNode.queue_free()
+		webPrewarmActiveNode = null
+	if webPrewarmPostPending and not running:
+		webPrewarmPostPending = false
+		if is_instance_valid(mvDirection):
+			mvDirection.set("forcePrewarmPost", true)
+			if mvDirectionAcceptsRhythm:
+				mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+			else:
+				mvDirection.call("updateWorld", songTime, 0.0)
+			webPrewarmPostFrames = 1
+		return
+	if webPrewarmQueue.is_empty():
+		if bgBuildComplete and is_instance_valid(webPrewarmRig):
+			finishWebShaderPrewarm()
+		return
+	# Throttle slightly during active gameplay so FPS stays locked at 60
+	if running and not introActive:
+		webPrewarmCooldown = 1
+	ensureWebPrewarmRig()
+	var entry: Dictionary = webPrewarmQueue.pop_front() as Dictionary
+	var mat: Material = entry["mat"] as Material
+	var castsShadow: bool = bool(entry["shadow"])
+	var isMM: bool = bool(entry["isMM"])
+	var isLit: bool = bool(entry["lit"])
+	if is_instance_valid(webPrewarmOmniLight):
+		webPrewarmOmniLight.visible = isLit
+		webPrewarmActiveNeedsOmniOff = isLit
+	else:
+		webPrewarmActiveNeedsOmniOff = false
+	if isMM:
+		var mm: MultiMesh = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.use_custom_data = true
+		mm.mesh = webPrewarmMesh
+		mm.instance_count = 1
+		mm.set_instance_transform(0, Transform3D.IDENTITY)
+		mm.set_instance_color(0, Color.WHITE)
+		mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+		var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.extra_cull_margin = 100.0
+		webPrewarmRig.add_child(mmi)
+		webPrewarmActiveNode = mmi
+	else:
+		var q: MeshInstance3D = MeshInstance3D.new()
+		q.mesh = webPrewarmMesh
+		q.material_override = mat
+		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		q.extra_cull_margin = 100.0
+		webPrewarmRig.add_child(q)
+		webPrewarmActiveNode = q
 
 func finishWebShaderPrewarm() -> void:
 	webPrewarmFramesLeft = 0
+	webPrewarmQueue.clear()
+	webPrewarmPostPending = false
+	webPrewarmPostFrames = 0
+	webPrewarmActiveNeedsOmniOff = false
+	webPrewarmCooldown = 0
+	if is_instance_valid(webPrewarmActiveNode):
+		webPrewarmActiveNode.queue_free()
+		webPrewarmActiveNode = null
 	webPrewarmOmniLight = null
 	if is_instance_valid(webPrewarmRig):
 		webPrewarmRig.queue_free()
@@ -8906,12 +9176,15 @@ func updateWebPerfTelemetry(delta: float) -> void:
 	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
 
 func _process(delta: float) -> void:
-	if webPrewarmFramesLeft > 0:
-		webPrewarmFramesLeft -= 1
-		if webPrewarmFramesLeft == 1 and is_instance_valid(webPrewarmOmniLight):
-			webPrewarmOmniLight.visible = false
-		if webPrewarmFramesLeft <= 0:
-			finishWebShaderPrewarm()
+	if not bgBuildComplete:
+		if bgStartFramesWaited < 2 and not running and not counting:
+			bgStartFramesWaited += 1
+		else:
+			var buildBudgetUsec: int = 4000 if (running and not introActive) else 10000
+			stepBackgroundWorldBuild(buildBudgetUsec)
+			if running:
+				ensureWorldBuiltUpTo(songTime)
+	stepWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
 	if paused:
 		updateWebPerfTelemetry(delta)
@@ -8920,8 +9193,11 @@ func _process(delta: float) -> void:
 		countdown -= delta
 		hud.timingLabel.text = "EXECUTING IN %d" % maxi(1, ceili(countdown))
 		if countdown <= 0.0:
-			hud.timingLabel.text = ""
-			begin()
+			if isWebMusicReady():
+				hud.timingLabel.text = ""
+				begin()
+			else:
+				hud.timingLabel.text = "LOADING AUDIO..."
 	if running:
 		player.Speed = 0.0
 		if introActive:
@@ -9028,7 +9304,7 @@ func _process(delta: float) -> void:
 					complete()
 
 	updateWebPerfTelemetry(delta)
-	if not running and not counting and not demoModeActive and not endingSequenceActive and not awaitingReviveStart and not isChartStudioOpen() and isStartPageVisible() and webPrewarmFramesLeft <= 0 and songTime <= 0.0001:
+	if not running and not counting and not demoModeActive and not endingSequenceActive and not awaitingReviveStart and not isChartStudioOpen() and isStartPageVisible() and bgBuildComplete and not isWebShaderPrewarmActive() and songTime <= 0.0001:
 		if idleStartPageSnapped:
 			return
 		idleStartPageSnapped = true
@@ -9827,6 +10103,7 @@ func isChartStudioOpen() -> bool:
 	return is_instance_valid(chartStudio) and chartStudio.has_method("isStudioOpen") and bool(chartStudio.call("isStudioOpen"))
 
 func onStartPageStudioPressed() -> void:
+	ensureWorldFullyBuilt()
 	idleStartPageSnapped = false
 	var studio: CanvasLayer = ensureChartStudio()
 	if not is_instance_valid(studio):
@@ -9925,6 +10202,7 @@ func getJumpWindowsMs() -> Array[Vector2i]:
 	return result
 
 func enterStudioPreviewMode() -> void:
+	ensureWorldFullyBuilt()
 	runGeneration += 1
 	uiTransitionGeneration += 1
 	if demoModeActive:
@@ -10050,6 +10328,7 @@ func onStartPageDemoPressed() -> void:
 	enterDemoMode(0.0)
 
 func enterDemoMode(startSec: float = 0.0) -> void:
+	ensureWorldFullyBuilt()
 	if isChartStudioOpen():
 		if is_instance_valid(chartStudio) and chartStudio.has_method("closeStudio"):
 			chartStudio.call("closeStudio")

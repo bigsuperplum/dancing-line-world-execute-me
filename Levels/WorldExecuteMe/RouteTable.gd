@@ -2,7 +2,7 @@ extends Node3D
 
 const CLEARANCE: float = 0.7
 const THICKNESS: float = 0.12
-const SEMANTIC_CACHE: Script = preload("res://Levels/WorldExecuteMe/SemanticRouteCache.gd")
+const SEMANTIC_CACHE_PATH: String = "res://Levels/WorldExecuteMe/SemanticRouteCache.gd"
 
 var routePoints: PackedVector3Array = []
 var corridorRectangles: Array[Rect2] = []
@@ -151,7 +151,8 @@ func addPrism(builder: SurfaceTool, polygon: PackedVector2Array, face: PackedVec
 
 func buildWorld(level: Node3D) -> void:
 	var started: int = Time.get_ticks_usec()
-	if "--rebuild-semantic-cache" not in OS.get_cmdline_user_args() and SEMANTIC_CACHE.tryLoad(self, level):
+	var semanticCache: Script = load(SEMANTIC_CACHE_PATH) as Script
+	if "--rebuild-semantic-cache" not in OS.get_cmdline_user_args() and semanticCache != null and semanticCache.tryLoad(self, level):
 		set_meta("build_seconds", float(Time.get_ticks_usec() - started) / 1000000.0)
 		print("SEMANTIC_ROUTE_CACHE_LOADED groups=%d parts=%d seconds=%.3f" % [semanticGroups.size(), obstacleBodies.size(), get_meta("build_seconds")])
 		return

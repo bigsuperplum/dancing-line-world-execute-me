@@ -23,11 +23,20 @@ if (-not $engine) { throw 'Godot 4.7.2 executable not found. Pass -GodotPath.' }
 $engine = (Resolve-Path -LiteralPath $engine).Path
 Write-Host "Using Godot: $engine"
 
+# Build compact MiSans font subset + binary runtime caches before Godot import & export
+Write-Host 'Generating compact MiSans font subset...'
+& python (Join-Path $PSScriptRoot 'subset_misans.py')
+if ($LASTEXITCODE -ne 0) { throw "subset_misans.py failed with code $LASTEXITCODE" }
+
 # Ensure dist/ is ignored by Godot resource scanner, then import resources cleanly
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $distRoot '.gdignore') -Value '' -Encoding ascii
 & $engine --headless --audio-driver Dummy --path $projectRoot --import
 if ($LASTEXITCODE -ne 0) { throw "Godot --import failed with code $LASTEXITCODE" }
+
+Write-Host 'Baking binary runtime data & pre-extruded TextMesh caches...'
+& $engine --headless --audio-driver Dummy --path $projectRoot --script 'res://tools/bake_runtime_cache.gd'
+if ($LASTEXITCODE -ne 0) { throw "bake_runtime_cache.gd failed with code $LASTEXITCODE" }
 
 if (-not $SkipWindows) {
     $winDir = Join-Path $distRoot 'windows'
@@ -58,10 +67,11 @@ if (-not $SkipWeb) {
     & $engine --headless --audio-driver Dummy --path $projectRoot --export-release 'Web' $htmlPath
     if ($LASTEXITCODE -ne 0) { throw "Web export failed with code $LASTEXITCODE" }
 
-    Write-Host 'Patching Web Audio runtime (zero-copy buffer + live AudioContext clock)...'
+    Write-Host 'Patching Web Audio runtime (zero-copy buffer + async native decode + live AudioContext clock)...'
     & python (Join-Path $PSScriptRoot 'patch_web_audio.py') (Join-Path $webDir 'index.js')
     if ($LASTEXITCODE -ne 0) { throw "patch_web_audio.py failed with code $LASTEXITCODE" }
 
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'Levels\WorldExecuteMe\audio.mp3') -Destination (Join-Path $webDir 'audio.mp3') -Force
     Copy-Item -LiteralPath (Join-Path $projectRoot 'web\robots.txt') -Destination (Join-Path $webDir 'robots.txt') -Force
     $webMb = [Math]::Round(((Get-ChildItem -LiteralPath $webDir -File | Measure-Object -Property Length -Sum).Sum) / 1MB, 2)
     Write-Host "WEB_RELEASE_OK dir=$webDir total_mb=$webMb"

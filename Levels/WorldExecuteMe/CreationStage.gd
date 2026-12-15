@@ -1,7 +1,6 @@
 extends Node3D
 
-const Workshop = preload("res://Levels/WorldExecuteMe/MVGameplayWorld.gd")
-const SundialClock = preload("res://Levels/WorldExecuteMe/SundialClock.gd")
+const Workshop = preload("res://Levels/WorldExecuteMe/MeshBufHelper.gd")
 const VIEW: Basis = Basis(Vector3(0.70710678, 0, -0.70710678), Vector3.UP, Vector3(0.70710678, 0, 0.70710678))
 const INK: Color = Color("192b45")
 const SLATE: Color = Color("587d9e")
@@ -47,12 +46,18 @@ var pieceSockets: MeshInstance3D
 var cloudVeils: Array[Dictionary] = []
 var cloudVeilMat: StandardMaterial3D
 var simBuildings: Array[Dictionary] = []
+var _buildLevel: Node3D
+var _buildStep: int = 0
+var _buildDone: bool = false
 
 
-func build(level: Node3D, road: Node3D) -> void:
+func beginBuild(level: Node3D, road: Node3D) -> void:
 	name = "CreationStage"
 	basis = VIEW
 	deck = road
+	_buildLevel = level
+	_buildStep = 0
+	_buildDone = false
 	craft = Workshop.new()
 	enamel = StandardMaterial3D.new()
 	enamel.vertex_color_use_as_albedo = true
@@ -66,18 +71,39 @@ func build(level: Node3D, road: Node3D) -> void:
 	blackGlass = glassMaterial(0.36)
 	cloudVeilMat = glassMaterial(0.42)
 	cloudVeilMat.albedo_color = Color(1.0, 0.985, 0.95, 0.42)
+	# Build Chapter 1 opening immediately so StartPage (t=0) is 100% identical on Frame 1
 	motherboard()
 	buildPieceOverlayTiles()
-	simulation()
-	geometry()
-	buildEraArchitecture()
-	resonance(level)
-	garden()
-	buildCloudVeilSlabs()
-	sundial()
-	companion(level)
-	craft.free()
+	_buildStep = 2
 	updateWorld(0.0)
+
+func stepBuild() -> bool:
+	if _buildDone:
+		return true
+	match _buildStep:
+		2: simulation()
+		3: geometry()
+		4: buildEraArchitecture()
+		5: resonance(_buildLevel)
+		6: garden()
+		7: buildCloudVeilSlabs()
+		8: sundial()
+		9:
+			companion(_buildLevel)
+			if craft != null:
+				craft.free()
+				craft = null
+			_buildDone = true
+			previous = -100.0
+			updateWorld(float(_buildLevel.get("songTime")) if is_instance_valid(_buildLevel) else 0.0)
+			return true
+	_buildStep += 1
+	return false
+
+func build(level: Node3D, road: Node3D) -> void:
+	beginBuild(level, road)
+	while not stepBuild():
+		pass
 
 func edge(time: float, side: int, offset: float = 0.0) -> Vector3:
 	return VIEW.transposed() * Vector3(deck.edgeAt(time, -side)) + Vector3.RIGHT * offset * side
@@ -1839,7 +1865,7 @@ func mirrors() -> void:
 func sundial() -> void:
 	mirrors()
 	var hub: Vector3 = middle(94.72)
-	sundialClock = SundialClock.new()
+	sundialClock = load("res://Levels/WorldExecuteMe/SundialClock.gd").new()
 	add_child(sundialClock)
 	sundialClock.build(hub)
 	var sun: Vector3 = hub + Vector3(1.25, 3.16, 6.93)
@@ -2002,7 +2028,7 @@ func updateWorld(time: float) -> void:
 			var hit: float = deck.hitAt(notes[i])
 			var age: float = time-hit if hit>=0.0 else -1.0
 			keys[i].position.y = keyHeight+0.28*(1.0-smoothstep(-0.005,0.055,age)+smoothstep(0.069,0.23,age))
-	if (time >= 67.2 and time <= 71.0) or (prevTime >= 67.2 and prevTime <= 71.0) or prevTime < -99.0:
+	if is_instance_valid(keyCap) and is_instance_valid(enter) and ((time >= 67.2 and time <= 71.0) or (prevTime >= 67.2 and prevTime <= 71.0) or prevTime < -99.0):
 		var pressure: float = smoothstep(69.37,69.48,time)*(1.0-smoothstep(69.56,69.84,time))
 		keyCap.position.y = middle(69.47).y-0.073+0.114*(smoothstep(67.78,68.33,time)-pressure)
 		enter.position.y = middle(69.47).y+0.008-0.002*pressure
@@ -2010,6 +2036,8 @@ func updateWorld(time: float) -> void:
 	if is_instance_valid(sundialClock) and ((time >= 84.0 and time <= 104.0) or (prevTime >= 84.0 and prevTime <= 104.0) or prevTime < -99.0):
 		sundialClock.updateWorld(time)
 	updateFmPillars(time)
+	if not is_instance_valid(star):
+		return
 	star.visible = (time>55.20 and time<73.48) or (time>85.61 and time<101.38)
 	if star.visible:
 		var fade: float = smoothstep(55.20,55.93,time)*(1.0-smoothstep(72.90,73.45,time)) if time<75.0 else smoothstep(85.61,86.25,time)*(1.0-smoothstep(100.90,101.38,time))

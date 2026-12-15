@@ -63,13 +63,7 @@ const TAKEOFF_PROTECTED_ANCHORS: Array[Vector2] = [
 	Vector2(143.20, 0.05),  # TimeChamber post(143.20) before E10
 ]
 const DRAW: Shader = preload("res://Levels/WorldExecuteMe/LyricSurface.gdshader")
-const Obstacles = preload("res://Levels/WorldExecuteMe/LyricObstacles.gd")
 const Relief = preload("res://Levels/WorldExecuteMe/MemoryStage.gd").Relief
-const CompassArc = preload("res://Levels/WorldExecuteMe/CompassArcCorridor.gd")
-const PointsDimension = preload("res://Levels/WorldExecuteMe/PointsDimensionStage.gd")
-const EraseFragments = preload("res://Levels/WorldExecuteMe/EraseFragmentsStage.gd")
-const AloneArchipelago = preload("res://Levels/WorldExecuteMe/AloneArchipelagoStage.gd")
-const ExecutionEcho = preload("res://Levels/WorldExecuteMe/ExecutionEchoStage.gd")
 
 # Start times of the short runs with space for an inside cut.
 const CORNER_STARTS: Array[int] = [
@@ -208,6 +202,19 @@ var curEraseRow: int = -1
 var curHollowMask: Vector2i = Vector2i.ZERO
 var isolationSlideBays: Array[Vector3] = []
 var joinAxis: float
+var _surfBoundaryIdx: int = 0
+var _surfT: float = 0.0
+var _surfNextSlot: int = 0
+var _surfActive: Array[Dictionary] = []
+var _surfSplit: int = 0
+var _surfExtraSplitIdx: int = 0
+var _surfDone: bool = false
+var _stageStepIdx: int = 0
+var _stagesDone: bool = false
+var _creationStageNode: Node3D = null
+var _timeChamberNode: Node3D = null
+var _pendingAloneScript: Script = null
+var _chunkBridgeCached: int = -1
 
 func bridgeAt(t: float) -> int:
 	for i: int in range(BRIDGES.size()):
@@ -377,7 +384,7 @@ func roadEulerBasis(pitchX: float, yawY: float, rollZ: float) -> Basis:
 	var localRot: Basis = Basis.from_euler(Vector3(pitchX, yawY, rollZ))
 	return ROAD_BASIS * localRot * ROAD_BASIS.transposed()
 
-func build(ownerLevel: Node3D) -> void:
+func beginBuild(ownerLevel: Node3D, syncSurfaceUntilTime: float = 28.0) -> void:
 	level = ownerLevel
 	name = "LyricRoad"
 	origin = level.START
@@ -395,35 +402,110 @@ func build(ownerLevel: Node3D) -> void:
 	add_child(body)
 	obstacleBodies.append(body)
 	planSurface()
-	buildSurface()
-	buildFadedPillars()
-	aloneStage = AloneArchipelago.new()
-	add_child(aloneStage)
-	aloneStage.build(level, self)
+	beginBuildSurface()
+	stepBuildSurface(syncSurfaceUntilTime, -1)
 	buildDynamicRails()
 	buildCorridorCalibrationCues()
-	buildResonanceStops()
-	buildCornerStops()
-	pointsDimensionStage = PointsDimension.new()
-	add_child(pointsDimensionStage)
-	pointsDimensionStage.build(level, self)
-	compassCorridor = CompassArc.new()
-	add_child(compassCorridor)
-	compassCorridor.build(level, self)
-	eraseStage = EraseFragments.new()
-	add_child(eraseStage)
-	eraseStage.build(level, self)
-	executionEchoStage = ExecutionEcho.new()
-	add_child(executionEchoStage)
-	executionEchoStage.build(level, self)
-	for path: String in ["res://Levels/WorldExecuteMe/CreationStage.gd", "res://Levels/WorldExecuteMe/MemoryStage.gd", "res://Levels/WorldExecuteMe/TimeChamber.gd", "res://Levels/WorldExecuteMe/PunchDeck.gd"]:
-		var stage: Node3D = load(path).new()
-		add_child(stage)
-		stage.build(level, self)
-		stages.append(stage)
-		if path.ends_with("PunchDeck.gd"):
-			press = stage
+	_creationStageNode = load("res://Levels/WorldExecuteMe/CreationStage.gd").new()
+	add_child(_creationStageNode)
+	_creationStageNode.beginBuild(level, self)
+	stages.append(_creationStageNode)
+	_stageStepIdx = 0
+	_stagesDone = false
 	updateWorld(0.0, 0.0)
+
+func builtSurfaceTime() -> float:
+	return endTime if _surfDone else _surfT
+
+func isSurfaceComplete() -> bool:
+	return _surfDone
+
+func isBuildComplete() -> bool:
+	return _surfDone and _stagesDone
+
+func stepRemainingStages(budgetUsec: int = 8000) -> bool:
+	if _stagesDone:
+		return true
+	var startedUsec: int = Time.get_ticks_usec()
+	while not _stagesDone:
+		match _stageStepIdx:
+			0:
+				buildFadedPillars()
+				_stageStepIdx = 1
+			1:
+				_pendingAloneScript = load("res://Levels/WorldExecuteMe/AloneArchipelagoStage.gd") as Script
+				_stageStepIdx = 2
+			2:
+				aloneStage = _pendingAloneScript.new()
+				_pendingAloneScript = null
+				add_child(aloneStage)
+				aloneStage.build(level, self)
+				_stageStepIdx = 3
+			3:
+				buildResonanceStops()
+				_stageStepIdx = 4
+			4:
+				buildCornerStops()
+				_stageStepIdx = 5
+			5:
+				pointsDimensionStage = load("res://Levels/WorldExecuteMe/PointsDimensionStage.gd").new()
+				add_child(pointsDimensionStage)
+				pointsDimensionStage.build(level, self)
+				_stageStepIdx = 6
+			6:
+				compassCorridor = load("res://Levels/WorldExecuteMe/CompassArcCorridor.gd").new()
+				add_child(compassCorridor)
+				compassCorridor.build(level, self)
+				_stageStepIdx = 7
+			7:
+				eraseStage = load("res://Levels/WorldExecuteMe/EraseFragmentsStage.gd").new()
+				add_child(eraseStage)
+				eraseStage.build(level, self)
+				_stageStepIdx = 8
+			8:
+				executionEchoStage = load("res://Levels/WorldExecuteMe/ExecutionEchoStage.gd").new()
+				add_child(executionEchoStage)
+				executionEchoStage.build(level, self)
+				_stageStepIdx = 9
+			9:
+				if is_instance_valid(_creationStageNode):
+					if _creationStageNode.stepBuild():
+						_stageStepIdx = 10
+				else:
+					_stageStepIdx = 10
+			10:
+				var memStage: Node3D = load("res://Levels/WorldExecuteMe/MemoryStage.gd").new()
+				add_child(memStage)
+				memStage.build(level, self)
+				stages.append(memStage)
+				_stageStepIdx = 11
+			11:
+				if not is_instance_valid(_timeChamberNode):
+					_timeChamberNode = load("res://Levels/WorldExecuteMe/TimeChamber.gd").new()
+					add_child(_timeChamberNode)
+					_timeChamberNode.beginBuild(level, self)
+					stages.append(_timeChamberNode)
+				if _timeChamberNode.stepBuild():
+					_stageStepIdx = 12
+			12:
+				var punchStage: Node3D = load("res://Levels/WorldExecuteMe/PunchDeck.gd").new()
+				add_child(punchStage)
+				punchStage.build(level, self)
+				stages.append(punchStage)
+				press = punchStage
+				_stagesDone = true
+				updateWorld(float(level.get("songTime")) if is_instance_valid(level) else 0.0, 0.0)
+				return true
+		if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
+			return false
+	return true
+
+func build(ownerLevel: Node3D) -> void:
+	beginBuild(ownerLevel, INF)
+	while not stepBuildSurface(INF, -1):
+		pass
+	while not stepRemainingStages(-1):
+		pass
 
 func restoreAt(t: float) -> void:
 	var endIndex: int = level.turns.bsearch(t)
@@ -486,6 +568,7 @@ func buildCornerStops() -> void:
 	ceramic.vertex_color_use_as_albedo = true
 	ceramic.vertex_color_is_srgb = true
 	ceramic.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var obsScript: Script = load("res://Levels/WorldExecuteMe/LyricObstacles.gd") as Script
 	var models: Dictionary[String,ArrayMesh] = {}
 	var starts: Array[int] = CORNER_STARTS.duplicate()
 	for k: int in range(1, cardRanges.size()):
@@ -542,9 +625,9 @@ func buildCornerStops() -> void:
 		hull.shape = shape
 		hull.position = p+Vector3.UP*h*0.5
 		body.add_child(hull)
-		var kind: String = Obstacles.motif(t,crossing)
+		var kind: String = obsScript.call("motif", t, crossing)
 		if not models.has(kind):
-			models[kind] = Obstacles.sculpt(kind)
+			models[kind] = obsScript.call("sculpt", kind)
 		var top: MeshInstance3D = MeshInstance3D.new()
 		top.name = "%s_%06d" % [kind,ms]
 		top.mesh = models[kind]
@@ -1001,7 +1084,7 @@ func lowerPlate(view: MeshInstance3D, shape: CollisionShape3D, first: int, last:
 func dropPlatforms(time: float) -> void:
 	var phase: float = clampf((time - 57.51) / 1.14, 0.0, 1.0)
 	lowerPlate(dropDeck,dropShape,dropFaceStart,dropFaceEnd,57.37,-5.0*phase*phase)
-	dropOffset = dropDeck.position.y
+	dropOffset = dropDeck.position.y if is_instance_valid(dropDeck) else 0.0
 	lowerPlate(slitDeck,slitShape,slitFaceStart,slitFaceEnd,69.12,-7.0*smoothstep(69.48,69.81,time))
 
 func moveBridges(time: float) -> void:
@@ -1505,7 +1588,59 @@ func centerAt(t: float) -> float:
 		x = lerpf(x, lateral(t), smoothstep(206.77, 207.23, t))
 	return x
 
+func exportPlanSurfaceData() -> Dictionary:
+	return {
+		"turns_hash": WEMRuntimeCache.computeTurnsHash(level.turns, endTime),
+		"profiles": profiles,
+		"centers": centers,
+		"spans": spans,
+		"boundaries": boundaries,
+		"slots": slots,
+		"cardCount": cardCount,
+		"cardRanges": cardRanges,
+		"cardHollowZones": cardHollowZones,
+		"joinAxis": joinAxis,
+		"liftBreaks": liftBreaks,
+		"c5EndTime": c5EndTime,
+		"extraSplits": extraSplits,
+		"isolationSlideBays": isolationSlideBays,
+		"hasHeartCut": hasHeartCut,
+		"eraseCellDt": eraseCellDt,
+		"eraseRowCount": eraseRowCount,
+		"eraseRowStarts": eraseRowStarts,
+		"eraseRowEnds": eraseRowEnds,
+		"eraseRowLeft": eraseRowLeft,
+		"eraseRowRight": eraseRowRight,
+		"heartIslandStart": heartIslandStart,
+		"heartIslandEnd": heartIslandEnd,
+	}
+
 func planSurface() -> void:
+	var cachedPlan: Dictionary = WEMRuntimeCache.getPlanSurface(WEMRuntimeCache.computeTurnsHash(level.turns, endTime))
+	if not cachedPlan.is_empty():
+		profiles.assign(cachedPlan["profiles"])
+		centers = (cachedPlan["centers"] as PackedFloat64Array).duplicate()
+		spans = (cachedPlan["spans"] as PackedFloat64Array).duplicate()
+		boundaries = (cachedPlan["boundaries"] as PackedFloat64Array).duplicate()
+		slots.assign((cachedPlan["slots"] as Array).duplicate(true))
+		cardCount = int(cachedPlan["cardCount"])
+		cardRanges.assign(cachedPlan["cardRanges"])
+		cardHollowZones.assign((cachedPlan["cardHollowZones"] as Array).duplicate(true))
+		joinAxis = float(cachedPlan["joinAxis"])
+		liftBreaks = (cachedPlan["liftBreaks"] as PackedFloat64Array).duplicate()
+		c5EndTime = float(cachedPlan["c5EndTime"])
+		extraSplits = (cachedPlan["extraSplits"] as PackedFloat64Array).duplicate()
+		isolationSlideBays.assign(cachedPlan["isolationSlideBays"])
+		hasHeartCut = bool(cachedPlan["hasHeartCut"])
+		eraseCellDt = float(cachedPlan["eraseCellDt"])
+		eraseRowCount = int(cachedPlan["eraseRowCount"])
+		eraseRowStarts = (cachedPlan["eraseRowStarts"] as PackedFloat64Array).duplicate()
+		eraseRowEnds = (cachedPlan["eraseRowEnds"] as PackedFloat64Array).duplicate()
+		eraseRowLeft = (cachedPlan["eraseRowLeft"] as PackedFloat64Array).duplicate()
+		eraseRowRight = (cachedPlan["eraseRowRight"] as PackedFloat64Array).duplicate()
+		heartIslandStart = float(cachedPlan["heartIslandStart"])
+		heartIslandEnd = float(cachedPlan["heartIslandEnd"])
+		return
 	straight(0.0, 3.92, 0.3)
 	straight(4.0, 7.47, 0.36)
 	straight(7.62, 10.9, 0.4)
@@ -1592,26 +1727,29 @@ func planSurface() -> void:
 		elif t > 48.32 and t < 48.62:
 			spans[i] = lerpf(dcWidth,spans[i],smoothstep(48.32,48.62,t))
 	# Shape the 33.48..37.22s drafting deck to the exact twin circular arcs drawn by CompassArcCorridor.
-	var compassLatShift: float = CompassArc.lateralShiftForRoad(self)
+	var compassScript: Script = load("res://Levels/WorldExecuteMe/CompassArcCorridor.gd") as Script
+	var compassStart: float = float(compassScript.get("START_TIME"))
+	var compassEnd: float = float(compassScript.get("END_TIME"))
+	var compassLatShift: float = float(compassScript.call("lateralShiftForRoad", self))
 	for i: int in range(count):
 		var t: float = i * STEP
 		if t >= 33.04 and t <= 37.62:
-			var arcW: float = smoothstep(33.04, CompassArc.START_TIME, t) * (1.0 - smoothstep(CompassArc.END_TIME, 37.62, t))
-			var arcL: float = CompassArc.arcLatAt(t, -1, speed, compassLatShift)
-			var arcR: float = CompassArc.arcLatAt(t, 1, speed, compassLatShift)
+			var arcW: float = smoothstep(33.04, compassStart, t) * (1.0 - smoothstep(compassEnd, 37.62, t))
+			var arcL: float = float(compassScript.call("arcLatAt", t, -1, speed, compassLatShift))
+			var arcR: float = float(compassScript.call("arcLatAt", t, 1, speed, compassLatShift))
 			var oldL: float = centers[i] - spans[i]
 			var oldR: float = centers[i] + spans[i]
 			var newL: float = lerpf(oldL, arcL, arcW)
 			var newR: float = lerpf(oldR, arcR, arcW)
-			if t > CompassArc.END_TIME:
+			if t > compassEnd:
 				var limExit: Vector2 = rangeAt(t - 0.105, t + 0.105)
-				var exitMargin: float = lerpf(1.03, 1.78, smoothstep(CompassArc.END_TIME, 37.55, t))
+				var exitMargin: float = lerpf(1.03, 1.78, smoothstep(compassEnd, 37.55, t))
 				newL = minf(newL, limExit.x - exitMargin)
 				newR = maxf(newR, limExit.y + exitMargin)
 			centers[i] = (newL + newR) * 0.5
 			spans[i] = (newR - newL) * 0.5
 	# Smooth the 37.22s inflection from circular arc into sine wave while keeping route clearance intact.
-	var jMid: int = roundi(CompassArc.END_TIME / STEP)
+	var jMid: int = roundi(compassEnd / STEP)
 	var smL: PackedFloat64Array = PackedFloat64Array()
 	var smR: PackedFloat64Array = PackedFloat64Array()
 	smL.resize(count)
@@ -1621,12 +1759,12 @@ func planSurface() -> void:
 		smR[i] = centers[i] + spans[i]
 	for i: int in range(maxi(2, jMid - 2), mini(count - 2, jMid + 7)):
 		var t: float = i * STEP
-		if t <= CompassArc.END_TIME:
+		if t <= compassEnd:
 			continue
 		var avgL: float = (smL[i - 2] + 2.0 * smL[i - 1] + 3.0 * smL[i] + 2.0 * smL[i + 1] + smL[i + 2]) / 9.0
 		var avgR: float = (smR[i - 2] + 2.0 * smR[i - 1] + 3.0 * smR[i] + 2.0 * smR[i + 1] + smR[i + 2]) / 9.0
 		var limS: Vector2 = rangeAt(t - 0.105, t + 0.105)
-		var smMargin: float = lerpf(1.03, 1.78, smoothstep(CompassArc.END_TIME, 37.55, t))
+		var smMargin: float = lerpf(1.03, 1.78, smoothstep(compassEnd, 37.55, t))
 		avgL = minf(avgL, limS.x - smMargin)
 		avgR = maxf(avgR, limS.y + smMargin)
 		centers[i] = (avgL + avgR) * 0.5
@@ -1674,8 +1812,8 @@ func planSurface() -> void:
 			centers[i] = (newL + newR) * 0.5
 			spans[i] = (newR - newL) * 0.5
 	applyAirborneTakeoffTapers()
-	boundaries.append(CompassArc.START_TIME)
-	boundaries.append(CompassArc.END_TIME)
+	boundaries.append(compassStart)
+	boundaries.append(compassEnd)
 	for ev: Dictionary in level.airborneEvents:
 		boundaries.append(ev["gapStart"])
 		boundaries.append(ev["gapEnd"])
@@ -2319,21 +2457,21 @@ func isPointHollowedOnCard(t: float, pWorld: Vector3) -> bool:
 		return true
 	return false
 
-func vertex(point: Vector3, kind: float) -> void:
-	var t: float = (point - origin).dot(ALONG) / speed
-	var u: float = (point - origin).dot(SIDE) - valueAt(centers, t)
-	var span: float = valueAt(spans,t)
+func _vertexAttrs(point: Vector3, kind: float) -> Array:
+	var dx: float = point.x - origin.x
+	var dz: float = point.z - origin.z
+	var t: float = (dx * ALONG.x + dz * ALONG.z) / speed
+	var u: float = (dx * SIDE.x + dz * SIDE.z) - valueAt(centers, t)
+	var span: float = valueAt(spans, t)
 	var bridge: int = bridgeAt(t)
-	if bridge>=0 or t>192.68:
-		var profile: Vector2 = bridgeProfile(t,bridge) if bridge>=0 else walkProfile(t)
+	if bridge >= 0 or t > 192.68:
+		var profile: Vector2 = bridgeProfile(t, bridge) if bridge >= 0 else walkProfile(t)
 		u -= profile.x
 		span = profile.y
 	elif t >= OBS_RUNWAY_START - 0.001 and t < CARD_START - 0.0005:
 		var obsProf: Vector2 = obsRunwayProfile(t)
 		u -= obsProf.x
 		span = obsProf.y
-	meshTool.set_uv(Vector2(u, t))
-	meshTool.set_uv2(Vector2(span, kind))
 	var wingCode: float = 0.0
 	if currentCard > 0 and cardWingSide != 0 and kind == 0.0:
 		wingCode = clampf(0.10 + absf(u - cardTornEdge(t, cardWingSide, currentCard)) * 0.10, 0.10, 1.0)
@@ -2377,34 +2515,49 @@ func vertex(point: Vector3, kind: float) -> void:
 			var ratio: float = edgeMir / maxf(edgeCur, 0.01)
 			preDx = (cMir - cCur) + u * (ratio - 1.0)
 		colorA = 0.5 + clampf(preDx / 8.0, -0.5, 0.5)
-	meshTool.set_color(Color(currentCard / 15.0, (bridgeAt((chunkStart+chunkEnd)*0.5)+1)*0.25, colorB, colorA))
+	var chunkBridge: int = _chunkBridgeCached
+	return [Vector2(u, t), Vector2(span, kind), Color(currentCard / 15.0, (chunkBridge + 1) * 0.25, colorB, colorA)]
+
+func vertex(point: Vector3, kind: float) -> void:
+	var attr: Array = _vertexAttrs(point, kind)
+	meshTool.set_uv(attr[0])
+	meshTool.set_uv2(attr[1])
+	meshTool.set_color(attr[2])
 	meshTool.add_vertex(point)
 
 func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, kind: float) -> void:
 	meshTool.set_normal(Vector3.UP if kind == 0.0 else (Vector3.DOWN if kind == 6.0 else (c - a).cross(b - a).normalized()))
-	vertex(a, kind)
-	vertex(b, kind)
-	vertex(c, kind)
-	vertex(a, kind)
-	vertex(c, kind)
-	vertex(d, kind)
+	var aa: Array = _vertexAttrs(a, kind)
+	var ab: Array = _vertexAttrs(b, kind)
+	var ac: Array = _vertexAttrs(c, kind)
+	var ad: Array = _vertexAttrs(d, kind)
+	meshTool.set_uv(aa[0]); meshTool.set_uv2(aa[1]); meshTool.set_color(aa[2]); meshTool.add_vertex(a)
+	meshTool.set_uv(ab[0]); meshTool.set_uv2(ab[1]); meshTool.set_color(ab[2]); meshTool.add_vertex(b)
+	meshTool.set_uv(ac[0]); meshTool.set_uv2(ac[1]); meshTool.set_color(ac[2]); meshTool.add_vertex(c)
+	meshTool.set_uv(aa[0]); meshTool.set_uv2(aa[1]); meshTool.set_color(aa[2]); meshTool.add_vertex(a)
+	meshTool.set_uv(ac[0]); meshTool.set_uv2(ac[1]); meshTool.set_color(ac[2]); meshTool.add_vertex(c)
+	meshTool.set_uv(ad[0]); meshTool.set_uv2(ad[1]); meshTool.set_color(ad[2]); meshTool.add_vertex(d)
 	if kind == 0.0:
 		if b.distance_squared_to(c) > 0.000001:
-			var first: PackedVector3Array = [a, b, c]
-			floorFaces.append_array(first)
+			floorFaces.append(a)
+			floorFaces.append(b)
+			floorFaces.append(c)
 			if not skipFloorSurfaceRegister:
-				level.registerFloorSurface(first)
+				level.registerFloorTriangle(a, b, c)
 			topTriangles += 1
 		if a.distance_squared_to(d) > 0.000001:
-			var second: PackedVector3Array = [a, c, d]
-			floorFaces.append_array(second)
+			floorFaces.append(a)
+			floorFaces.append(c)
+			floorFaces.append(d)
 			if not skipFloorSurfaceRegister:
-				level.registerFloorSurface(second)
+				level.registerFloorTriangle(a, c, d)
 			topTriangles += 1
 	elif kind == 2.0:
 		var side: int = 0 if (a - sampleAt((a - origin).dot(ALONG)/speed)).dot(SIDE) < 0.0 else 1
-		railFaces[side].append_array(PackedVector3Array([a,b,c,a,c,d]))
-		if railFaces[side].size() >= 96 and bridgeAt((chunkStart+chunkEnd)*0.5)<0:
+		var rf: PackedVector3Array = railFaces[side]
+		rf.append(a); rf.append(b); rf.append(c); rf.append(a); rf.append(c); rf.append(d)
+		railFaces[side] = rf
+		if rf.size() >= 96 and _chunkBridgeCached < 0:
 			flushRails(body)
 
 func railHeight(t: float) -> float:
@@ -2533,34 +2686,50 @@ func sheetEdge(t: float, side: int, span: float) -> float:
 		extra = (4.0 if side == 1 else 1.0) * smoothstep(104.0,104.48,t) * (1.0-smoothstep(107.26,108.0,t))
 	return (span + extra) * side
 
-func buildSurface() -> void:
-	var nextSlot: int = 0
-	var active: Array[Dictionary] = []
-	var t: float = 0.0
-	var split: int = 0
-	var extraSplitIdx: int = 0
+func beginBuildSurface() -> void:
+	_surfBoundaryIdx = 0
+	_surfT = 0.0
+	_surfNextSlot = 0
+	_surfActive.clear()
+	_surfSplit = 0
+	_surfExtraSplitIdx = 0
+	_surfDone = false
 	liftBreaks.sort()
-	startChunk(t)
-	for end: float in boundaries:
+	startChunk(0.0)
+
+func stepBuildSurface(minTargetTime: float, budgetUsec: int = 8000) -> bool:
+	if _surfDone:
+		return true
+	var startedUsec: int = Time.get_ticks_usec()
+	var totalBounds: int = boundaries.size()
+	while _surfBoundaryIdx < totalBounds:
+		var end: float = boundaries[_surfBoundaryIdx]
+		_surfBoundaryIdx += 1
+		var t: float = _surfT
 		if end - t < 0.0001:
 			continue
 		var mid: float = (t + end) * 0.5
 		if level.inGap(mid) or (mid >= JOIN_START and mid < JOIN_END) or (mid >= PILLAR_ZONE_START and mid < PILLAR_ZONE_END) or (mid >= ALONE_ZONE_START and mid < ALONE_ZONE_END):
-			t = end
+			_surfT = end
 			continue
 		var front: bool = level.inGap(t - 0.0001) or absf(t - PILLAR_ZONE_END) < 0.0001 or absf(t - ALONE_ZONE_END) < 0.0001
 		var back: bool = end >= endTime or level.inGap(end + 0.0001) or absf(end - PILLAR_ZONE_START) < 0.0001 or absf(end - ALONE_ZONE_START) < 0.0001
 		var lip: bool = absf(t-56.95)<0.0001 or absf(t-69.04)<0.0001 or absf(t-69.12)<0.0001
 		var splitPlate: bool = lip or absf(t-78.00)<0.0001 or absf(t-78.80)<0.0001
-		while split<liftBreaks.size() and liftBreaks[split]<=t+0.0001:
+		while _surfSplit < liftBreaks.size() and liftBreaks[_surfSplit] <= t + 0.0001:
 			splitPlate = true
-			split += 1
-		while extraSplitIdx < extraSplits.size() and extraSplits[extraSplitIdx] <= t + 0.0001:
+			_surfSplit += 1
+		while _surfExtraSplitIdx < extraSplits.size() and extraSplits[_surfExtraSplitIdx] <= t + 0.0001:
 			splitPlate = true
-			extraSplitIdx += 1
+			_surfExtraSplitIdx += 1
 		if front or splitPlate or t - chunkStart > 6.0 or (t >= CARD_START and chunkStart < CARD_START):
+			var hadFaces: bool = not floorFaces.is_empty()
 			flushChunk()
 			startChunk(t)
+			if hadFaces and t >= minTargetTime:
+				if budgetUsec < 0 or (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
+					_surfBoundaryIdx -= 1
+					return false
 		if mid >= CARD_START and mid < CARD_END:
 			if currentCard == 0 or front:
 				currentCard += 1
@@ -2568,6 +2737,7 @@ func buildSurface() -> void:
 			currentCard = 0
 		currentFlipSpec = flipSlabSpecAt(mid)
 		chunkEnd = end
+		_chunkBridgeCached = bridgeAt((chunkStart + chunkEnd) * 0.5)
 		var a: Vector3 = sampleAt(t)
 		var b: Vector3 = sampleAt(end)
 		var wa: float = valueAt(spans, t)
@@ -2633,12 +2803,12 @@ func buildSurface() -> void:
 				wall(a + SIDE * rightA, a + SIDE * wa, down, 1.0)
 			if hMask.y == 1 and nextMask.y == 0 and absf(rightB - wb) > 0.005:
 				wall(b + SIDE * rightB, b + SIDE * wb, down, 1.0)
-		while nextSlot < slots.size() and slots[nextSlot]["start"] <= mid:
-			active.append(slots[nextSlot])
-			nextSlot += 1
+		while _surfNextSlot < slots.size() and slots[_surfNextSlot]["start"] <= mid:
+			_surfActive.append(slots[_surfNextSlot])
+			_surfNextSlot += 1
 		var openLeft: bool = false
 		var openRight: bool = false
-		for cutout: Dictionary in active:
+		for cutout: Dictionary in _surfActive:
 			if cutout.has("openEdge") and cutout["end"] >= mid:
 				if int(cutout["side"]) < 0 and hMask.x == 0:
 					openLeft = true
@@ -2701,14 +2871,14 @@ func buildSurface() -> void:
 				wall(p + outObs, q + outObs, upObs, 1.0)
 		if hasHeartCut and not inEraseZone and mid >= 124.66 and mid < 124.94:
 			heartCut(a,b,t,end,wa,wb,down)
-			t = end
+			_surfT = end
 			continue
 		if hasHeartCut and inEraseZone and mid >= heartIslandStart and mid < heartIslandEnd:
 			heartCutIsland(a, b, t, end, down)
-		for j: int in range(active.size() - 1, -1, -1):
-			var slot: Dictionary = active[j]
+		for j: int in range(_surfActive.size() - 1, -1, -1):
+			var slot: Dictionary = _surfActive[j]
 			if slot["end"] < mid:
-				active.remove_at(j)
+				_surfActive.remove_at(j)
 				continue
 			if inEraseZone:
 				continue
@@ -2745,12 +2915,12 @@ func buildSurface() -> void:
 				rightB = inner
 		var endLip: bool = absf(end-56.95)<0.0001 or absf(end-69.04)<0.0001 or absf(end-69.12)<0.0001 or absf(end-78.80)<0.0001 or absf(end-CARD_START)<0.0001 or absf(end-CARD_END)<0.0001 or absf(end-FLIP_DATA_SPLITS[0])<0.0001 or absf(end-FLIP_ADBC_SPLITS[0])<0.0001 or absf(end-FLIP_FM_SPLITS[0])<0.0001
 		var bridgeFront: bool = bridge>=0 and absf(t-chunkStart)<0.0001
-		var bridgeBack: bool = bridge>=0 and split<liftBreaks.size() and absf(end-liftBreaks[split])<0.0001
+		var bridgeBack: bool = bridge>=0 and _surfSplit<liftBreaks.size() and absf(end-liftBreaks[_surfSplit])<0.0001
 		var isFlipSeg: bool = flipSlabKindAt(mid) != ""
 		var isArtSeg: bool = (mid >= 192.68 and mid < c5EndTime) or isFlipSeg
 		var flipExitCap: bool = absf(t - FLIP_DATA_SPLITS[FLIP_DATA_SPLITS.size() - 1]) < 0.0001 or absf(t - FLIP_ADBC_SPLITS[FLIP_ADBC_SPLITS.size() - 1]) < 0.0001 or absf(t - FLIP_FM_SPLITS[FLIP_FM_SPLITS.size() - 1]) < 0.0001
 		var artFront: bool = absf(t - 78.80) < 0.0001 or absf(t - CARD_START) < 0.0001 or absf(t - CARD_END) < 0.0001 or flipExitCap or (isArtSeg and absf(t - chunkStart) < 0.0001)
-		var artBack: bool = isArtSeg and extraSplitIdx < extraSplits.size() and absf(end - extraSplits[extraSplitIdx]) < 0.0001
+		var artBack: bool = isArtSeg and _surfExtraSplitIdx < extraSplits.size() and absf(end - extraSplits[_surfExtraSplitIdx]) < 0.0001
 		if currentCard >= 1 and currentCard <= 8:
 			var zLA: float = leftA if hMask.x == 1 else clampf(cardTornEdge(t, -1, currentCard), leftA, rightA)
 			var zLB: float = leftB if hMask.x == 1 else clampf(cardTornEdge(end, -1, currentCard), leftB, rightB)
@@ -2800,9 +2970,16 @@ func buildSurface() -> void:
 		curEraseRow = -1
 		curHollowMask = Vector2i.ZERO
 		currentFlipSpec = {}
-		t = end
+		_surfT = end
 	flushChunk()
 	level.barrierSegmentCount = level.groundRimSegmentCount / 2
+	_surfDone = true
+	return true
+
+func buildSurface() -> void:
+	beginBuildSurface()
+	while not stepBuildSurface(INF, -1):
+		pass
 
 func walkDepth(t: float) -> float:
 	var drop: float = 22.0 - 7.0*smoothstep(193.22,193.72,t) + 5.5*smoothstep(198.35,198.72,t)

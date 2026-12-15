@@ -323,7 +323,7 @@ func ensureUiBuilt() -> void:
 	if is_instance_valid(dockPanel):
 		return
 	var fontVar: FontVariation = FontVariation.new()
-	fontVar.base_font = preload("res://#Template/[Resources]/MiSans-Normal.ttf")
+	fontVar.base_font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
 	fontVar.fallbacks = [preload("res://Levels/WorldExecuteMe/fonts/WorldExecuteHangul.otf")]
 	uiFont = fontVar
 
@@ -615,6 +615,18 @@ func loadVocalEventsAndEnvelope() -> void:
 	vocalEnv.clear()
 	mixEnv.clear()
 	vocalOnsetsMs.clear()
+	var cachedVocal: Dictionary = WEMRuntimeCache.getVocalStudioData()
+	if not cachedVocal.is_empty():
+		durationMs = int(cachedVocal.get("duration_ms", durationMs))
+		envStepMs = maxi(10, int(cachedVocal.get("envelope_interval_ms", 50)))
+		var cachedEnv: PackedFloat32Array = WEMRuntimeCache.getVocalEnvelope()
+		vocalEnv = cachedEnv.duplicate()
+		mixEnv.resize(cachedEnv.size())
+		for idx: int in range(cachedEnv.size()):
+			mixEnv[idx] = clampf(cachedEnv[idx] * 0.72 + 0.14, 0.05, 1.0)
+		var cachedOnsets: PackedInt32Array = cachedVocal.get("onsets_ms", PackedInt32Array()) as PackedInt32Array
+		vocalOnsetsMs = cachedOnsets.duplicate()
+		return
 	if not FileAccess.file_exists(VOCAL_EVENTS_PATH):
 		return
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(VOCAL_EVENTS_PATH))
@@ -647,6 +659,12 @@ func loadVocalEventsAndEnvelope() -> void:
 
 func loadLyricWords() -> void:
 	lyricWords.clear()
+	var cachedWords: Array = WEMRuntimeCache.getStudioLyricWords()
+	if not cachedWords.is_empty():
+		for item: Variant in cachedWords:
+			if item is Dictionary:
+				lyricWords.append(item as Dictionary)
+		return
 	var skipLineIds: Array[int] = [185, 187, 189, 191, 193, 195]
 	if FileAccess.file_exists(LYRIC_CUES_PATH):
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(LYRIC_CUES_PATH))
@@ -662,31 +680,40 @@ func loadLyricWords() -> void:
 				var wordText: String = str(item.get("text", "")).strip_edges()
 				if not wordText.is_empty():
 					lyricWords.append({"startMs": sMs, "endMs": eMs, "text": wordText})
-	if FileAccess.file_exists(STORY_PATH):
+	var storyDict: Dictionary = WEMRuntimeCache.getSongStory()
+	if storyDict.is_empty() and FileAccess.file_exists(STORY_PATH):
 		var storyParsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(STORY_PATH))
 		if storyParsed is Dictionary:
-			var sDict: Dictionary = storyParsed as Dictionary
-			for cRaw: Variant in sDict.get("countCues", []):
-				var cc: Dictionary = cRaw as Dictionary
-				var csMs: int = int(round(float(cc.get("start", 0.0)) * 1000.0))
-				var ceMs: int = int(round(float(cc.get("end", 0.0)) * 1000.0))
-				lyricWords.append({"startMs": csMs, "endMs": ceMs, "text": str(cc.get("text", ""))})
-			lyricWords.append({"startMs": 161750, "endMs": 162720, "text": "EXECUTION!"})
+			storyDict = storyParsed as Dictionary
+	if not storyDict.is_empty():
+		for cRaw: Variant in storyDict.get("countCues", []):
+			var cc: Dictionary = cRaw as Dictionary
+			var csMs: int = int(round(float(cc.get("start", 0.0)) * 1000.0))
+			var ceMs: int = int(round(float(cc.get("end", 0.0)) * 1000.0))
+			lyricWords.append({"startMs": csMs, "endMs": ceMs, "text": str(cc.get("text", ""))})
+		lyricWords.append({"startMs": 161750, "endMs": 162720, "text": "EXECUTION!"})
 	lyricWords.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["startMs"]) < int(b["startMs"]))
 
 func loadAudioStreams() -> void:
-	if FileAccess.file_exists(MIX_AUDIO_PATH):
+	if OS.has_feature("web") and is_instance_valid(level) and level.get("player") != null:
+		var pNode: Node = level.get("player") as Node
+		if is_instance_valid(pNode) and pNode.get("levelData") != null:
+			mixStream = pNode.get("levelData").get("levelAudioClip") as AudioStream
+	if mixStream == null and ResourceLoader.exists(MIX_AUDIO_PATH):
 		mixStream = load(MIX_AUDIO_PATH) as AudioStream
 	var globalWavPath: String = ProjectSettings.globalize_path(VOCALS_WAV_REL_PATH)
 	vocalsLoadedFromWav = false
 	vocalsStream = null
-	if FileAccess.file_exists(globalWavPath):
+	if not OS.has_feature("web") and FileAccess.file_exists(globalWavPath):
 		vocalsStream = AudioStreamWAV.load_from_file(globalWavPath)
 		if vocalsStream != null:
 			vocalsLoadedFromWav = true
 			extractWavEnvelopeFast(vocalsStream)
 	studioPlayer.stream = mixStream if mixStream != null else vocalsStream
 	vocalPlayer.stream = vocalsStream if vocalsStream != null else mixStream
+	if OS.has_feature("web"):
+		studioPlayer.playback_type = AudioServer.PLAYBACK_TYPE_SAMPLE
+		vocalPlayer.playback_type = AudioServer.PLAYBACK_TYPE_SAMPLE
 	applyAudioRoutingVolumes()
 
 func extractWavEnvelopeFast(wav: AudioStreamWAV) -> void:

@@ -86,9 +86,12 @@ func build(ownerLevel: Node3D) -> void:
 	resetFinish()
 	LevelManager.add_revive_listener(onRevive)
 
+static var sharedPyramidObsidianShader: Shader = null
+
 func createPyramidObsidianMaterial(isViewerRight: bool) -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
+	if sharedPyramidObsidianShader == null:
+		sharedPyramidObsidianShader = Shader.new()
+		sharedPyramidObsidianShader.code = """
 shader_type spatial;
 render_mode cull_back;
 
@@ -163,7 +166,7 @@ void fragment() {
 }
 """
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = sharedPyramidObsidianShader
 	mat.set_shader_parameter(&"u_song_time", 0.0)
 	mat.set_shader_parameter(&"u_chasm_open", 0.0)
 	mat.set_shader_parameter(&"u_charge", 1.0)

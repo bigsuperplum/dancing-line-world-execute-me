@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://urm8r3g8vfda" path="res://#Template/[Scripts]/GUI/StartPage.gd" id="1"]
 [ext_resource type="Script" uid="uid://cpt228wqyq445" path="res://#Template/[Scripts]/Auto/SetAutoPlay.gd" id="2"]
-[ext_resource type="FontFile" uid="uid://cofd0gpguc54l" path="res://#Template/[Resources]/MiSans-Normal.ttf" id="3_font"]
+[ext_resource type="FontFile" path="res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf" id="3_font"]
 [ext_resource type="Texture2D" uid="uid://cn6suy48bpa3m" path="res://#Template/[Textures]/arrow_left_1000dp_E3E3E3_FILL0_wght400_GRAD0_opsz48.png" id="4_left"]
 [ext_resource type="Texture2D" uid="uid://dadxy5dh8ushu" path="res://#Template/[Textures]/arrow_right_1000dp_E3E3E3_FILL0_wght400_GRAD0_opsz48.png" id="5_right"]
 [ext_resource type="Texture2D" uid="uid://56l3lqh1p6e3" path="res://#Template/[Textures]/info_i_1000dp_E3E3E3_FILL0_wght400_GRAD0_opsz48.png" id="6_info"]
