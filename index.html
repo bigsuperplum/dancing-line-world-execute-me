@@ -145,16 +145,20 @@
 			void window.devicePixelRatio;
 		}());
 
-		const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":4426956,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+		const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":4303772,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 		const GODOT_THREADS_ENABLED = false;
-		// Start fetching audio.mp3 in parallel with index.wasm & index.pck for off-main-thread Web Audio decoding
-		window.__wemAudioFetch = fetch('audio.mp3').then(function (res) {
-			if (!res.ok) { throw new Error('HTTP ' + res.status); }
-			return res.arrayBuffer();
-		}).catch(function (err) {
-			console.error('[wemAudio] audio.mp3 fetch failed:', err);
-			return null;
-		});
+		// Fetch audio.mp3 right after WASM + PCK download finishes (zero bandwidth contention on mobile, off-main-thread decode)
+		window.__wemStartAudioFetch = function () {
+			if (window.__wemAudioFetch) { return window.__wemAudioFetch; }
+			window.__wemAudioFetch = fetch('audio.mp3').then(function (res) {
+				if (!res.ok) { throw new Error('HTTP ' + res.status); }
+				return res.arrayBuffer();
+			}).catch(function (err) {
+				console.error('[wemAudio] audio.mp3 fetch failed:', err);
+				return null;
+			});
+			return window.__wemAudioFetch;
+		};
 		const engine = new Engine(GODOT_CONFIG);
 
 		(function () {
@@ -188,6 +192,7 @@
 						progressBar.style.width = pct + '%';
 						if (pct >= 99) {
 							statusSub.textContent = '资源下载完成，正在初始化引擎与 WebGL 2.0 着色器...';
+							window.__wemStartAudioFetch();
 						} else {
 							statusSub.textContent = '正在加载关卡资源：' + pct + '%';
 						}
