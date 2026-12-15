@@ -252,9 +252,14 @@ var webMusicStreamId: String = ""
 var webPrewarmRig: Node3D
 var webPrewarmOmniLight: OmniLight3D
 var webPrewarmFramesLeft: int = 0
+var webShaderPrewarmCompleted: bool = false
 var webPrewarmSeenShaders: Dictionary = {}
 var webPrewarmSeenStd: Dictionary = {}
 var webPrewarmQueue: Array[Dictionary] = []
+var webPrewarmBatches: Array[Dictionary] = []
+var webPrewarmBatchIndex: int = 0
+var webPrewarmTotalBatches: int = 0
+var webPrewarmBatchContainer: Node3D = null
 var webPrewarmMesh: ArrayMesh = null
 var webPrewarmActiveNode: Node3D = null
 var webPrewarmActiveNeedsOmniOff: bool = false
@@ -454,7 +459,13 @@ func _ready() -> void:
 	setupWorld()
 	var cliStudio: bool = ("--studio" in arguments) or ("--studio" in engineArguments)
 	var cliDemo: bool = ("--demo" in arguments) or ("--demo" in engineArguments)
-	buildRoute()
+	var needImmediateFullWorld: bool = (not isWebProfileActive()) or automatic or smokeTest or verifyRealtime or cliStudio or cliDemo or (not capturePath.is_empty())
+	if needImmediateFullWorld:
+		buildRoute()
+	else:
+		# Interactive Web: build Chapter 1 opening synchronously so StartPage appears in ~2s,
+		# then finish Chapters 2-8 + shader prewarm smoothly on StartPage BEFORE gameplay begins.
+		beginIncrementalBuildRoute()
 	player.global_position = START
 	PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
 	previousPlayerPosition = START
@@ -463,7 +474,8 @@ func _ready() -> void:
 	add_child(tailRibbonAligner)
 	if isWebProfileActive():
 		prewarmWebAudioSamples()
-		startWebShaderPrewarm()
+		if bgBuildComplete:
+			startWebShaderPrewarm()
 	if hud and is_instance_valid(hud.chapterBanner):
 		hud.chapterBanner.visible = false
 		hud.chapterBanner.modulate.a = 0.0
@@ -8587,10 +8599,13 @@ func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
 func startWebShaderPrewarm() -> void:
 	if not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
 		return
-	finishWebShaderPrewarm()
+	finishWebShaderPrewarm(false)
 	webPrewarmSeenShaders.clear()
 	webPrewarmSeenStd.clear()
 	webPrewarmQueue.clear()
+	webPrewarmBatches.clear()
+	webPrewarmBatchIndex = 0
+	webPrewarmTotalBatches = 0
 	queueWebShaderPrewarmFrom(self)
 	for fadeShade: int in [int(BaseMaterial3D.SHADING_MODE_PER_PIXEL), int(BaseMaterial3D.SHADING_MODE_UNSHADED)]:
 		var fKey: String = "%d_%d_1_0_0_0_0" % [fadeShade, int(BaseMaterial3D.TRANSPARENCY_ALPHA)]
@@ -8603,80 +8618,137 @@ func startWebShaderPrewarm() -> void:
 			synth.emission_enabled = true
 			synth.albedo_color = Color(1.0, 1.0, 1.0, 0.5)
 			webPrewarmQueue.append({"mat": synth, "shadow": false, "isMM": false, "lit": fadeShade != int(BaseMaterial3D.SHADING_MODE_UNSHADED)})
-	# Submit ALL unique shaders in one parallel batch so ANGLE/WebGL compiles them across CPU cores in 2-3 frames BEFORE gameplay.
-	if not webPrewarmQueue.is_empty():
-		ensureWebPrewarmRig()
-		var meshIdx: int = 0
-		var mmIdx: int = 0
-		for entry: Dictionary in webPrewarmQueue:
-			var mat: Material = entry["mat"] as Material
-			var castsShadow: bool = bool(entry["shadow"])
-			var isMM: bool = bool(entry["isMM"])
-			var isLit: bool = bool(entry["lit"])
-			if isMM:
-				var mm: MultiMesh = MultiMesh.new()
-				mm.transform_format = MultiMesh.TRANSFORM_3D
-				mm.use_colors = true
-				mm.use_custom_data = true
-				mm.mesh = webPrewarmMesh
-				mm.instance_count = 1
-				mm.set_instance_transform(0, Transform3D.IDENTITY)
-				mm.set_instance_color(0, Color.WHITE)
-				mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
-				var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
-				mmi.multimesh = mm
-				mmi.material_override = mat
-				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				mmi.extra_cull_margin = 100.0
-				mmi.position = Vector3(float(mmIdx % 12) * 0.001, -0.01 - float(mmIdx / 12) * 0.001, 0.0)
-				mmi.set_meta("prewarm_lit", isLit)
-				webPrewarmRig.add_child(mmi)
-				mmIdx += 1
-			else:
-				var q: MeshInstance3D = MeshInstance3D.new()
-				q.mesh = webPrewarmMesh
-				q.material_override = mat
-				q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				q.extra_cull_margin = 100.0
-				q.position = Vector3(float(meshIdx % 12) * 0.001, float(meshIdx / 12) * 0.001, 0.0)
-				q.set_meta("prewarm_lit", isLit)
-				webPrewarmRig.add_child(q)
-				meshIdx += 1
-		webPrewarmQueue.clear()
-	if is_instance_valid(mvDirection):
-		mvDirection.set("forcePrewarmPost", true)
-		if mvDirectionAcceptsRhythm:
-			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+
+	# Single-pass parallel-chunked shader prewarm (Godot 4.7.2 gl_compatibility uses uniform light loops
+	# so omni=0 and omni=1 share identical WebGL programs; LyricSurface is already compiled on Frame 0).
+	# Runs silently on StartPage / countdown gate BEFORE begin() -> fast cold start + zero gameplay stutter!
+	var roadShader: Shader = null
+	if is_instance_valid(mvGameplay):
+		var surfMat: Variant = mvGameplay.get("surface")
+		if surfMat is ShaderMaterial:
+			roadShader = (surfMat as ShaderMaterial).shader
+	var heavyItems: Array[Dictionary] = []
+	var lightItems: Array[Dictionary] = []
+	for entry: Dictionary in webPrewarmQueue:
+		var mat: Material = entry["mat"] as Material
+		var isHeavy: bool = false
+		if mat is ShaderMaterial:
+			var sh: Shader = (mat as ShaderMaterial).shader
+			if sh != null and sh == roadShader and not bool(entry["isMM"]) and not bool(entry["shadow"]):
+				continue
+			var codeLen: int = sh.code.length() if sh != null else 0
+			isHeavy = codeLen >= 8000
+		if isHeavy:
+			heavyItems.append(entry)
 		else:
-			mvDirection.call("updateWorld", songTime, 0.0)
-	webPrewarmPostPending = false
-	webPrewarmPostFrames = 0
-	webPrewarmCooldown = 0
-	webPrewarmFramesLeft = 3 if is_instance_valid(webPrewarmOmniLight) else 2
+			lightItems.append(entry)
+	webPrewarmQueue.clear()
+
+	for hItem: Dictionary in heavyItems:
+		webPrewarmBatches.append({"items": [hItem], "post": false})
+	var chunkSize: int = 8 if isMobileWeb() else 18
+	var idx: int = 0
+	while idx < lightItems.size():
+		var batch: Array[Dictionary] = []
+		var endIdx: int = mini(idx + chunkSize, lightItems.size())
+		for k: int in range(idx, endIdx):
+			batch.append(lightItems[k])
+		webPrewarmBatches.append({"items": batch, "post": false})
+		idx = endIdx
+
+	if is_instance_valid(mvDirection):
+		webPrewarmBatches.append({"items": [], "post": true})
+
+	webPrewarmTotalBatches = webPrewarmBatches.size()
+	webPrewarmBatchIndex = 0
+	webPrewarmFramesLeft = webPrewarmTotalBatches + 1
+	if webPrewarmTotalBatches > 0:
+		ensureWebPrewarmRig()
+		if is_instance_valid(webPrewarmOmniLight):
+			webPrewarmOmniLight.visible = false
+	else:
+		finishWebShaderPrewarm(true)
 
 func isWebShaderPrewarmActive() -> bool:
-	return webPrewarmFramesLeft > 0
+	return webPrewarmFramesLeft > 0 or webPrewarmBatchIndex < webPrewarmTotalBatches
 
 func stepWebShaderPrewarm() -> void:
 	if webPrewarmFramesLeft <= 0:
 		return
-	webPrewarmFramesLeft -= 1
-	if webPrewarmFramesLeft == 1 and is_instance_valid(webPrewarmOmniLight):
+	if is_instance_valid(webPrewarmBatchContainer):
+		webPrewarmBatchContainer.queue_free()
+		webPrewarmBatchContainer = null
+	if webPrewarmBatchIndex >= webPrewarmTotalBatches:
+		finishWebShaderPrewarm(true)
+		return
+	var batchDict: Dictionary = webPrewarmBatches[webPrewarmBatchIndex]
+	webPrewarmBatchIndex += 1
+	webPrewarmFramesLeft = (webPrewarmTotalBatches - webPrewarmBatchIndex) + 1
+	if bool(batchDict["post"]):
+		if is_instance_valid(mvDirection):
+			mvDirection.set("forcePrewarmPost", true)
+			if mvDirectionAcceptsRhythm:
+				mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+			else:
+				mvDirection.call("updateWorld", songTime, 0.0)
+		return
+	ensureWebPrewarmRig()
+	if is_instance_valid(webPrewarmOmniLight):
 		webPrewarmOmniLight.visible = false
-		if is_instance_valid(webPrewarmRig):
-			for child: Node in webPrewarmRig.get_children():
-				if child is GeometryInstance3D and not bool(child.get_meta("prewarm_lit", true)):
-					(child as GeometryInstance3D).visible = false
-	if webPrewarmFramesLeft <= 0:
-		finishWebShaderPrewarm()
+	webPrewarmBatchContainer = Node3D.new()
+	webPrewarmBatchContainer.name = "PrewarmBatch_%d" % webPrewarmBatchIndex
+	webPrewarmRig.add_child(webPrewarmBatchContainer)
+	var items: Array = batchDict["items"] as Array
+	var meshIdx: int = 0
+	var mmIdx: int = 0
+	for rawEntry: Variant in items:
+		var entry: Dictionary = rawEntry as Dictionary
+		var mat: Material = entry["mat"] as Material
+		var castsShadow: bool = bool(entry["shadow"])
+		var isMM: bool = bool(entry["isMM"])
+		if isMM:
+			var mm: MultiMesh = MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.use_custom_data = true
+			mm.mesh = webPrewarmMesh
+			mm.instance_count = 1
+			mm.set_instance_transform(0, Transform3D.IDENTITY)
+			mm.set_instance_color(0, Color.WHITE)
+			mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+			mmi.multimesh = mm
+			mmi.material_override = mat
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.extra_cull_margin = 100.0
+			mmi.position = Vector3(float(mmIdx % 12) * 0.001, -0.01 - float(mmIdx / 12) * 0.001, 0.0)
+			webPrewarmBatchContainer.add_child(mmi)
+			mmIdx += 1
+		else:
+			var q: MeshInstance3D = MeshInstance3D.new()
+			q.mesh = webPrewarmMesh
+			q.material_override = mat
+			q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			q.extra_cull_margin = 100.0
+			q.position = Vector3(float(meshIdx % 12) * 0.001, float(meshIdx / 12) * 0.001, 0.0)
+			webPrewarmBatchContainer.add_child(q)
+			meshIdx += 1
 
-func finishWebShaderPrewarm() -> void:
+func finishWebShaderPrewarm(markCompleted: bool = true) -> void:
 	webPrewarmFramesLeft = 0
+	if markCompleted:
+		webShaderPrewarmCompleted = true
 	webPrewarmQueue.clear()
+	webPrewarmBatches.clear()
+	webPrewarmBatchIndex = 0
+	webPrewarmTotalBatches = 0
 	webPrewarmPostPending = false
 	webPrewarmPostFrames = 0
 	webPrewarmActiveNeedsOmniOff = false
 	webPrewarmCooldown = 0
+	if is_instance_valid(webPrewarmBatchContainer):
+		webPrewarmBatchContainer.queue_free()
+		webPrewarmBatchContainer = null
 	if is_instance_valid(webPrewarmActiveNode):
 		webPrewarmActiveNode.queue_free()
 		webPrewarmActiveNode = null
@@ -8687,6 +8759,16 @@ func finishWebShaderPrewarm() -> void:
 	if is_instance_valid(mvDirection) and bool(mvDirection.get("forcePrewarmPost")):
 		mvDirection.set("forcePrewarmPost", false)
 		applyPerformanceProfile()
+
+func getWebPrepareStatusText() -> String:
+	if not bgBuildComplete:
+		var pct: int = clampi(int(round(float(bgBuildStep) * 10.0)), 5, 95)
+		return "PREPARING STAGE %d%%..." % pct
+	if isWebShaderPrewarmActive():
+		return "WARMING SHADERS %d/%d..." % [mini(webPrewarmBatchIndex, webPrewarmTotalBatches), maxi(1, webPrewarmTotalBatches)]
+	if not isWebMusicReady():
+		return "LOADING AUDIO..."
+	return ""
 
 func requestStart(auto: bool = false) -> void:
 	if counting or running or turns.is_empty():
@@ -8707,6 +8789,9 @@ func requestStart(auto: bool = false) -> void:
 		hud.modal.hide()
 
 func begin() -> void:
+	ensureWorldFullyBuilt()
+	if isWebShaderPrewarmActive():
+		finishWebShaderPrewarm(true)
 	idleStartPageSnapped = false
 	usedAutoComplete = usedAutoComplete or automatic
 	runGeneration += 1
@@ -9151,24 +9236,39 @@ func updateWebPerfTelemetry(delta: float) -> void:
 	if audible > -900.0:
 		var driftMs: int = roundi((songTime - (audible + float(offsetMs) / 1000.0)) * 1000.0)
 		driftStr = " a:%.2f d:%+dms" % [audible, driftMs]
-	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.2f q:%d%s" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel, driftStr]
+	var warmTag: String = ""
+	if not bgBuildComplete:
+		warmTag = " bg:%d" % bgBuildStep
+	elif isWebShaderPrewarmActive():
+		warmTag = " pw:%d/%d" % [webPrewarmBatchIndex, webPrewarmTotalBatches]
+	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.2f q:%d%s%s" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel, warmTag, driftStr]
 	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
 
 func _process(delta: float) -> void:
-	stepWebShaderPrewarm()
+	if isWebProfileActive() and not running and not paused and not demoModeActive and not isChartStudioOpen():
+		if not bgBuildComplete:
+			if bgStartFramesWaited < 2 and not counting:
+				bgStartFramesWaited += 1
+			else:
+				stepBackgroundWorldBuild(35000 if counting else 20000)
+				if bgBuildComplete and not webShaderPrewarmCompleted:
+					startWebShaderPrewarm()
+		elif isWebShaderPrewarmActive():
+			stepWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
 	if paused:
 		updateWebPerfTelemetry(delta)
 		return
 	if counting:
 		countdown -= delta
-		hud.timingLabel.text = "EXECUTING IN %d" % maxi(1, ceili(countdown))
 		if countdown <= 0.0:
-			if webPrewarmFramesLeft <= 0 and isWebMusicReady():
+			if bgBuildComplete and not isWebShaderPrewarmActive() and isWebMusicReady():
 				hud.timingLabel.text = ""
 				begin()
 			else:
-				hud.timingLabel.text = "LOADING AUDIO..."
+				hud.timingLabel.text = getWebPrepareStatusText()
+		else:
+			hud.timingLabel.text = "EXECUTING IN %d" % maxi(1, ceili(countdown))
 	if running:
 		player.Speed = 0.0
 		if introActive:
@@ -10075,6 +10175,8 @@ func isChartStudioOpen() -> bool:
 
 func onStartPageStudioPressed() -> void:
 	ensureWorldFullyBuilt()
+	if isWebShaderPrewarmActive():
+		finishWebShaderPrewarm(true)
 	idleStartPageSnapped = false
 	var studio: CanvasLayer = ensureChartStudio()
 	if not is_instance_valid(studio):
@@ -10300,6 +10402,8 @@ func onStartPageDemoPressed() -> void:
 
 func enterDemoMode(startSec: float = 0.0) -> void:
 	ensureWorldFullyBuilt()
+	if isWebShaderPrewarmActive():
+		finishWebShaderPrewarm(true)
 	if isChartStudioOpen():
 		if is_instance_valid(chartStudio) and chartStudio.has_method("closeStudio"):
 			chartStudio.call("closeStudio")
