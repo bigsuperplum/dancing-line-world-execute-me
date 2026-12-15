@@ -223,7 +223,9 @@ GodotAudio._decodedMusicBuffer=null;\
 GodotAudio._musicDecodeStarted=false;\
 GodotAudio._musicDecodeFailed=false;\
 GodotAudio._startNativeMusicDecode=function(){\
-if(GodotAudio._musicDecodeStarted||!GodotAudio.ctx||!window.__wemAudioFetch){return}\
+if(GodotAudio._musicDecodeStarted||!GodotAudio.ctx){return}\
+if(!window.__wemAudioFetch&&typeof window.__wemStartAudioFetch==="function"){window.__wemStartAudioFetch()}\
+if(!window.__wemAudioFetch){return}\
 GodotAudio._musicDecodeStarted=true;\
 window.__wemAudioFetch.then(function(ab){\
 if(!ab||!GodotAudio.ctx){GodotAudio._musicDecodeFailed=true;return null}\

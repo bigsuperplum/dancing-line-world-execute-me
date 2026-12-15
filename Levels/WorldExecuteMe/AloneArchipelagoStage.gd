@@ -56,6 +56,7 @@ var cachedArch0: Node3D
 var cachedArch1: Node3D
 var cachedDiamond10Meshes: Array = []
 var bakedTextCapture: Dictionary = {}
+var _flatColFaces: PackedVector3Array = PackedVector3Array()
 
 func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	name = "AloneArchipelagoStage"
@@ -1082,17 +1083,39 @@ func isPointSafeForFlatObstacle(pXZ: Vector2, halfW: float, boundRefXZ: Vector2,
 		return false
 	return isPolylineClearanceSafe(pXZ, routePts, MATH_OBS_CLEARANCE + halfW)
 
-func addFlatBoxCollider(obsBody: StaticBody3D, midXZ: Vector2, dirXZ: Vector2, segLen: float, halfW: float, deckY: float) -> void:
+func addFlatBoxCollider(_obsBody: StaticBody3D, midXZ: Vector2, dirXZ: Vector2, segLen: float, halfW: float, deckY: float) -> void:
 	if segLen < 0.04:
 		return
-	var shape: BoxShape3D = BoxShape3D.new()
-	shape.size = Vector3(halfW * 2.0, MATH_COLLIDER_HEIGHT, segLen)
-	var col: CollisionShape3D = CollisionShape3D.new()
-	col.shape = shape
-	var forward3: Vector3 = Vector3(dirXZ.x, 0.0, dirXZ.y).normalized()
-	var right3: Vector3 = Vector3(-forward3.z, 0.0, forward3.x)
-	col.transform = Transform3D(Basis(right3, Vector3.UP, forward3), Vector3(midXZ.x, deckY + MATH_COLLIDER_HEIGHT * 0.5, midXZ.y))
-	obsBody.add_child(col)
+	var fLen: float = dirXZ.length()
+	if fLen < 0.0001:
+		return
+	var fx: float = dirXZ.x / fLen
+	var fz: float = dirXZ.y / fLen
+	var rx: float = -fz * halfW
+	var rz: float = fx * halfW
+	var hfx: float = fx * (segLen * 0.5)
+	var hfz: float = fz * (segLen * 0.5)
+	var y0: float = deckY
+	var y1: float = deckY + MATH_COLLIDER_HEIGHT
+	var p00: Vector3 = Vector3(midXZ.x - rx - hfx, y0, midXZ.y - rz - hfz)
+	var p10: Vector3 = Vector3(midXZ.x + rx - hfx, y0, midXZ.y + rz - hfz)
+	var p11: Vector3 = Vector3(midXZ.x + rx + hfx, y0, midXZ.y + rz + hfz)
+	var p01: Vector3 = Vector3(midXZ.x - rx + hfx, y0, midXZ.y - rz + hfz)
+	var q00: Vector3 = Vector3(p00.x, y1, p00.z)
+	var q10: Vector3 = Vector3(p10.x, y1, p10.z)
+	var q11: Vector3 = Vector3(p11.x, y1, p11.z)
+	var q01: Vector3 = Vector3(p01.x, y1, p01.z)
+	var base: int = _flatColFaces.size()
+	_flatColFaces.resize(base + 24)
+	# 4 vertical side faces (8 triangles) matching exact oriented box footprint & height
+	_flatColFaces[base] = p00; _flatColFaces[base + 1] = p10; _flatColFaces[base + 2] = q10
+	_flatColFaces[base + 3] = p00; _flatColFaces[base + 4] = q10; _flatColFaces[base + 5] = q00
+	_flatColFaces[base + 6] = p10; _flatColFaces[base + 7] = p11; _flatColFaces[base + 8] = q11
+	_flatColFaces[base + 9] = p10; _flatColFaces[base + 10] = q11; _flatColFaces[base + 11] = q10
+	_flatColFaces[base + 12] = p11; _flatColFaces[base + 13] = p01; _flatColFaces[base + 14] = q01
+	_flatColFaces[base + 15] = p11; _flatColFaces[base + 16] = q01; _flatColFaces[base + 17] = q11
+	_flatColFaces[base + 18] = p01; _flatColFaces[base + 19] = p00; _flatColFaces[base + 20] = q00
+	_flatColFaces[base + 21] = p01; _flatColFaces[base + 22] = q00; _flatColFaces[base + 23] = q01
 
 func addFlatRibbonSegment(
 	st: SurfaceTool,
@@ -1299,7 +1322,7 @@ func addFlatEquationObstacle(
 		tm.font_size = fontSize
 		tm.pixel_size = 0.0216
 		tm.depth = MATH_TEXT_DEPTH
-		tm.curve_step = 1.1
+		tm.curve_step = 2.8
 		aabb = tm.get_aabb()
 		textMeshRes = tm
 		var captureKey: String = "%s|%d" % [content, fontSize]
@@ -1525,6 +1548,7 @@ func buildFlatMathSheetObstacles(islandIdx: int, t0: float, t1: float, parentVie
 	obsBody.collision_mask = 0
 	add_child(obsBody)
 	mathObstacleBodies.append(obsBody)
+	_flatColFaces = PackedVector3Array()
 	if road != null and road.get("obstacleBodies") is Array:
 		(road.obstacleBodies as Array).append(obsBody)
 
@@ -1800,6 +1824,15 @@ func buildFlatMathSheetObstacles(islandIdx: int, t0: float, t1: float, parentVie
 	addFlatPolylineCurve(st, obsBody, makeCubeRootHeartPts(saToWorldXZ(r5, -3.02, 13.65), f67[0], f67[1], 1.04), anchorXZ, deckY, 0.070, MATH_CURVE_HEIGHT, plumInk, plumInk, boundXZ, aMin, aMax, routePts, islandIdx, 2)
 	addFlatEquationObstacle(mathRoot, obsBody, r5, boundXZ, -7.45, 13.75, 14.0, "x² + (y − |x|^(2/3))² = 1", 24, mathTextIvoryMaterial, anchorPos, deckY, aMin, aMax, routePts, islandIdx, false)
 
+	if not _flatColFaces.is_empty():
+		var batchShape: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
+		batchShape.backface_collision = true
+		batchShape.set_faces(_flatColFaces)
+		var batchCol: CollisionShape3D = CollisionShape3D.new()
+		batchCol.name = "FlatMathBatchCollider_I%d" % (islandIdx + 1)
+		batchCol.shape = batchShape
+		obsBody.add_child(batchCol)
+		_flatColFaces = PackedVector3Array()
 	var meshView: MeshInstance3D = MeshInstance3D.new()
 	meshView.name = "FlatMathCurvesMesh_I%d" % (islandIdx + 1)
 	meshView.mesh = st.commit()

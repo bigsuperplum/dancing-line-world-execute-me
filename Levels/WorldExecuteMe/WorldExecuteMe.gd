@@ -454,11 +454,7 @@ func _ready() -> void:
 	setupWorld()
 	var cliStudio: bool = ("--studio" in arguments) or ("--studio" in engineArguments)
 	var cliDemo: bool = ("--demo" in arguments) or ("--demo" in engineArguments)
-	var needSyncFullBuild: bool = smokeTest or verifyRealtime or automatic or not capturePath.is_empty() or cliStudio or cliDemo or ("--sync-build" in arguments)
-	if needSyncFullBuild:
-		buildRoute()
-	else:
-		beginIncrementalBuildRoute()
+	buildRoute()
 	player.global_position = START
 	PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
 	previousPlayerPosition = START
@@ -3365,8 +3361,6 @@ func stepBackgroundWorldBuild(budgetUsec: int = 8000) -> void:
 						mvStory.updateWorld(songTime, player.global_position, 0.0, vNow)
 				if is_instance_valid(mvDetails):
 					mvDetails.updateWorld(songTime, player.global_position, 0.0, vocalEnergy(songTime))
-				if isWebProfileActive():
-					queueWebShaderPrewarmFrom(self)
 				return
 		if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
 			return
@@ -8609,87 +8603,72 @@ func startWebShaderPrewarm() -> void:
 			synth.emission_enabled = true
 			synth.albedo_color = Color(1.0, 1.0, 1.0, 0.5)
 			webPrewarmQueue.append({"mat": synth, "shadow": false, "isMM": false, "lit": fadeShade != int(BaseMaterial3D.SHADING_MODE_UNSHADED)})
-	# Defer actual WebGL program compilation until AFTER StartPage renders its first frames
-	webPrewarmPostPending = true
+	# Submit ALL unique shaders in one parallel batch so ANGLE/WebGL compiles them across CPU cores in 2-3 frames BEFORE gameplay.
+	if not webPrewarmQueue.is_empty():
+		ensureWebPrewarmRig()
+		var meshIdx: int = 0
+		var mmIdx: int = 0
+		for entry: Dictionary in webPrewarmQueue:
+			var mat: Material = entry["mat"] as Material
+			var castsShadow: bool = bool(entry["shadow"])
+			var isMM: bool = bool(entry["isMM"])
+			var isLit: bool = bool(entry["lit"])
+			if isMM:
+				var mm: MultiMesh = MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.use_colors = true
+				mm.use_custom_data = true
+				mm.mesh = webPrewarmMesh
+				mm.instance_count = 1
+				mm.set_instance_transform(0, Transform3D.IDENTITY)
+				mm.set_instance_color(0, Color.WHITE)
+				mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+				var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+				mmi.multimesh = mm
+				mmi.material_override = mat
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mmi.extra_cull_margin = 100.0
+				mmi.position = Vector3(float(mmIdx % 12) * 0.001, -0.01 - float(mmIdx / 12) * 0.001, 0.0)
+				mmi.set_meta("prewarm_lit", isLit)
+				webPrewarmRig.add_child(mmi)
+				mmIdx += 1
+			else:
+				var q: MeshInstance3D = MeshInstance3D.new()
+				q.mesh = webPrewarmMesh
+				q.material_override = mat
+				q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				q.extra_cull_margin = 100.0
+				q.position = Vector3(float(meshIdx % 12) * 0.001, float(meshIdx / 12) * 0.001, 0.0)
+				q.set_meta("prewarm_lit", isLit)
+				webPrewarmRig.add_child(q)
+				meshIdx += 1
+		webPrewarmQueue.clear()
+	if is_instance_valid(mvDirection):
+		mvDirection.set("forcePrewarmPost", true)
+		if mvDirectionAcceptsRhythm:
+			mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
+		else:
+			mvDirection.call("updateWorld", songTime, 0.0)
+	webPrewarmPostPending = false
 	webPrewarmPostFrames = 0
-	webPrewarmCooldown = 3
-	webPrewarmFramesLeft = 0
+	webPrewarmCooldown = 0
+	webPrewarmFramesLeft = 3 if is_instance_valid(webPrewarmOmniLight) else 2
 
 func isWebShaderPrewarmActive() -> bool:
-	return not webPrewarmQueue.is_empty() or is_instance_valid(webPrewarmActiveNode) or webPrewarmPostPending or webPrewarmPostFrames > 0 or webPrewarmFramesLeft > 0
+	return webPrewarmFramesLeft > 0
 
 func stepWebShaderPrewarm() -> void:
-	if not isWebProfileActive() or DisplayServer.get_name() == "headless" or not is_instance_valid(camera):
+	if webPrewarmFramesLeft <= 0:
 		return
-	if webPrewarmCooldown > 0:
-		webPrewarmCooldown -= 1
-		return
-	if webPrewarmPostFrames > 0:
-		webPrewarmPostFrames -= 1
-		if webPrewarmPostFrames <= 0 and is_instance_valid(mvDirection) and bool(mvDirection.get("forcePrewarmPost")):
-			mvDirection.set("forcePrewarmPost", false)
-			applyPerformanceProfile()
-		return
-	if is_instance_valid(webPrewarmActiveNode):
-		if webPrewarmActiveNeedsOmniOff and is_instance_valid(webPrewarmOmniLight):
-			webPrewarmOmniLight.visible = false
-			webPrewarmActiveNeedsOmniOff = false
-			return
-		webPrewarmActiveNode.queue_free()
-		webPrewarmActiveNode = null
-	if webPrewarmPostPending and not running:
-		webPrewarmPostPending = false
-		if is_instance_valid(mvDirection):
-			mvDirection.set("forcePrewarmPost", true)
-			if mvDirectionAcceptsRhythm:
-				mvDirection.call("updateWorld", songTime, 0.0, lastRhythmState)
-			else:
-				mvDirection.call("updateWorld", songTime, 0.0)
-			webPrewarmPostFrames = 1
-		return
-	if webPrewarmQueue.is_empty():
-		if bgBuildComplete and is_instance_valid(webPrewarmRig):
-			finishWebShaderPrewarm()
-		return
-	# Throttle slightly during active gameplay so FPS stays locked at 60
-	if running and not introActive:
-		webPrewarmCooldown = 1
-	ensureWebPrewarmRig()
-	var entry: Dictionary = webPrewarmQueue.pop_front() as Dictionary
-	var mat: Material = entry["mat"] as Material
-	var castsShadow: bool = bool(entry["shadow"])
-	var isMM: bool = bool(entry["isMM"])
-	var isLit: bool = bool(entry["lit"])
-	if is_instance_valid(webPrewarmOmniLight):
-		webPrewarmOmniLight.visible = isLit
-		webPrewarmActiveNeedsOmniOff = isLit
-	else:
-		webPrewarmActiveNeedsOmniOff = false
-	if isMM:
-		var mm: MultiMesh = MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.use_custom_data = true
-		mm.mesh = webPrewarmMesh
-		mm.instance_count = 1
-		mm.set_instance_transform(0, Transform3D.IDENTITY)
-		mm.set_instance_color(0, Color.WHITE)
-		mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
-		var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = mat
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.extra_cull_margin = 100.0
-		webPrewarmRig.add_child(mmi)
-		webPrewarmActiveNode = mmi
-	else:
-		var q: MeshInstance3D = MeshInstance3D.new()
-		q.mesh = webPrewarmMesh
-		q.material_override = mat
-		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if castsShadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		q.extra_cull_margin = 100.0
-		webPrewarmRig.add_child(q)
-		webPrewarmActiveNode = q
+	webPrewarmFramesLeft -= 1
+	if webPrewarmFramesLeft == 1 and is_instance_valid(webPrewarmOmniLight):
+		webPrewarmOmniLight.visible = false
+		if is_instance_valid(webPrewarmRig):
+			for child: Node in webPrewarmRig.get_children():
+				if child is GeometryInstance3D and not bool(child.get_meta("prewarm_lit", true)):
+					(child as GeometryInstance3D).visible = false
+	if webPrewarmFramesLeft <= 0:
+		finishWebShaderPrewarm()
 
 func finishWebShaderPrewarm() -> void:
 	webPrewarmFramesLeft = 0
@@ -9176,14 +9155,6 @@ func updateWebPerfTelemetry(delta: float) -> void:
 	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
 
 func _process(delta: float) -> void:
-	if not bgBuildComplete:
-		if bgStartFramesWaited < 2 and not running and not counting:
-			bgStartFramesWaited += 1
-		else:
-			var buildBudgetUsec: int = 4000 if (running and not introActive) else 10000
-			stepBackgroundWorldBuild(buildBudgetUsec)
-			if running:
-				ensureWorldBuiltUpTo(songTime)
 	stepWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
 	if paused:
@@ -9193,7 +9164,7 @@ func _process(delta: float) -> void:
 		countdown -= delta
 		hud.timingLabel.text = "EXECUTING IN %d" % maxi(1, ceili(countdown))
 		if countdown <= 0.0:
-			if isWebMusicReady():
+			if webPrewarmFramesLeft <= 0 and isWebMusicReady():
 				hud.timingLabel.text = ""
 				begin()
 			else:

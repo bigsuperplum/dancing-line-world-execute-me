@@ -215,6 +215,9 @@ var _creationStageNode: Node3D = null
 var _timeChamberNode: Node3D = null
 var _pendingAloneScript: Script = null
 var _chunkBridgeCached: int = -1
+var _vUv: Vector2 = Vector2.ZERO
+var _vUv2: Vector2 = Vector2.ZERO
+var _vCol: Color = Color.WHITE
 
 func bridgeAt(t: float) -> int:
 	for i: int in range(BRIDGES.size()):
@@ -2457,7 +2460,7 @@ func isPointHollowedOnCard(t: float, pWorld: Vector3) -> bool:
 		return true
 	return false
 
-func _vertexAttrs(point: Vector3, kind: float) -> Array:
+func _computeVertexAttrs(point: Vector3, kind: float) -> void:
 	var dx: float = point.x - origin.x
 	var dz: float = point.z - origin.z
 	var t: float = (dx * ALONG.x + dz * ALONG.z) / speed
@@ -2515,28 +2518,33 @@ func _vertexAttrs(point: Vector3, kind: float) -> Array:
 			var ratio: float = edgeMir / maxf(edgeCur, 0.01)
 			preDx = (cMir - cCur) + u * (ratio - 1.0)
 		colorA = 0.5 + clampf(preDx / 8.0, -0.5, 0.5)
-	var chunkBridge: int = _chunkBridgeCached
-	return [Vector2(u, t), Vector2(span, kind), Color(currentCard / 15.0, (chunkBridge + 1) * 0.25, colorB, colorA)]
+	_vUv = Vector2(u, t)
+	_vUv2 = Vector2(span, kind)
+	_vCol = Color(currentCard / 15.0, (_chunkBridgeCached + 1) * 0.25, colorB, colorA)
 
 func vertex(point: Vector3, kind: float) -> void:
-	var attr: Array = _vertexAttrs(point, kind)
-	meshTool.set_uv(attr[0])
-	meshTool.set_uv2(attr[1])
-	meshTool.set_color(attr[2])
+	_computeVertexAttrs(point, kind)
+	meshTool.set_uv(_vUv)
+	meshTool.set_uv2(_vUv2)
+	meshTool.set_color(_vCol)
 	meshTool.add_vertex(point)
 
 func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, kind: float) -> void:
 	meshTool.set_normal(Vector3.UP if kind == 0.0 else (Vector3.DOWN if kind == 6.0 else (c - a).cross(b - a).normalized()))
-	var aa: Array = _vertexAttrs(a, kind)
-	var ab: Array = _vertexAttrs(b, kind)
-	var ac: Array = _vertexAttrs(c, kind)
-	var ad: Array = _vertexAttrs(d, kind)
-	meshTool.set_uv(aa[0]); meshTool.set_uv2(aa[1]); meshTool.set_color(aa[2]); meshTool.add_vertex(a)
-	meshTool.set_uv(ab[0]); meshTool.set_uv2(ab[1]); meshTool.set_color(ab[2]); meshTool.add_vertex(b)
-	meshTool.set_uv(ac[0]); meshTool.set_uv2(ac[1]); meshTool.set_color(ac[2]); meshTool.add_vertex(c)
-	meshTool.set_uv(aa[0]); meshTool.set_uv2(aa[1]); meshTool.set_color(aa[2]); meshTool.add_vertex(a)
-	meshTool.set_uv(ac[0]); meshTool.set_uv2(ac[1]); meshTool.set_color(ac[2]); meshTool.add_vertex(c)
-	meshTool.set_uv(ad[0]); meshTool.set_uv2(ad[1]); meshTool.set_color(ad[2]); meshTool.add_vertex(d)
+	_computeVertexAttrs(a, kind)
+	var aUv: Vector2 = _vUv; var aUv2: Vector2 = _vUv2; var aCol: Color = _vCol
+	_computeVertexAttrs(b, kind)
+	var bUv: Vector2 = _vUv; var bUv2: Vector2 = _vUv2; var bCol: Color = _vCol
+	_computeVertexAttrs(c, kind)
+	var cUv: Vector2 = _vUv; var cUv2: Vector2 = _vUv2; var cCol: Color = _vCol
+	_computeVertexAttrs(d, kind)
+	var dUv: Vector2 = _vUv; var dUv2: Vector2 = _vUv2; var dCol: Color = _vCol
+	meshTool.set_uv(aUv); meshTool.set_uv2(aUv2); meshTool.set_color(aCol); meshTool.add_vertex(a)
+	meshTool.set_uv(bUv); meshTool.set_uv2(bUv2); meshTool.set_color(bCol); meshTool.add_vertex(b)
+	meshTool.set_uv(cUv); meshTool.set_uv2(cUv2); meshTool.set_color(cCol); meshTool.add_vertex(c)
+	meshTool.set_uv(aUv); meshTool.set_uv2(aUv2); meshTool.set_color(aCol); meshTool.add_vertex(a)
+	meshTool.set_uv(cUv); meshTool.set_uv2(cUv2); meshTool.set_color(cCol); meshTool.add_vertex(c)
+	meshTool.set_uv(dUv); meshTool.set_uv2(dUv2); meshTool.set_color(dCol); meshTool.add_vertex(d)
 	if kind == 0.0:
 		if b.distance_squared_to(c) > 0.000001:
 			floorFaces.append(a)

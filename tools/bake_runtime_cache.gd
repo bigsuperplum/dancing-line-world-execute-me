@@ -25,7 +25,7 @@ func _meshToArrayMesh(src: Mesh) -> ArrayMesh:
 	trimmed[Mesh.ARRAY_NORMAL] = srcArrays[Mesh.ARRAY_NORMAL]
 	if srcArrays[Mesh.ARRAY_INDEX] != null:
 		trimmed[Mesh.ARRAY_INDEX] = srcArrays[Mesh.ARRAY_INDEX]
-	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, trimmed, [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, trimmed)
 	return out
 
 func _buildStudioLyricWords(storyDict: Dictionary) -> Array:
