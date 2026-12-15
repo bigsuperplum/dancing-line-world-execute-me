@@ -1,4 +1,4 @@
-# world.execute(me); — Godot Line 私有试玩版
+# world.execute(me); — Godot Line 试玩版
 
 基于 Godot 4.7（Godot Line 模板）制作的自制《跳舞的线》风格关卡，曲目为 Mili — *world.execute(me);*（全长 `206.08s`、`564` 处采音转折、`10` 颗钻石、`3` 顶皇冠）。
 
