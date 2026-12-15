@@ -853,9 +853,10 @@ func drawTrackHeading(heading: Control) -> void:
 	var left: float = maxf(0.0, (heading.size.x - titleWidth) * 0.5) if centered else 0.0
 	var padTop: float = 24.0
 	heading.draw_string(face, Vector2(left, padTop + 82.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, targetFontSize, Color("f6f4ee"))
-	heading.draw_string(textFont, Vector2(left + 2.0, padTop), "M I L I", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, gold)
-	heading.draw_string(textFont, Vector2(left + titleWidth - 56.0, padTop), "03:32", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, gold)
-	heading.draw_line(Vector2(left + 85.0, padTop - 7.0), Vector2(left + titleWidth - 77.0, padTop - 7.0), Color("e9cd925d"), 1.0)
+	var metaSize: int = 24 if centered else 20
+	heading.draw_string(textFont, Vector2(left + 2.0, padTop), "M I L I", HORIZONTAL_ALIGNMENT_LEFT, -1, metaSize, gold)
+	heading.draw_string(textFont, Vector2(left + titleWidth - (68.0 if centered else 56.0), padTop), "03:32", HORIZONTAL_ALIGNMENT_LEFT, -1, metaSize, gold)
+	heading.draw_line(Vector2(left + (98.0 if centered else 85.0), padTop - 7.0), Vector2(left + titleWidth - (88.0 if centered else 77.0), padTop - 7.0), Color("e9cd925d"), 1.0)
 	var bars: int = maxi(1, int(titleWidth / 5.0))
 	if not vocalEnvelope.is_empty():
 		for i: int in range(bars):
@@ -880,7 +881,9 @@ func configureStartPageSettingBox(itemBox: Control, minWidth: float, arrowSize: 
 		controlsRow.add_theme_constant_override("separation", 2)
 		for child: Node in controlsRow.get_children():
 			if child is Button:
-				(child as Button).custom_minimum_size = arrowSize
+				var arrowBtn: Button = child as Button
+				arrowBtn.custom_minimum_size = arrowSize
+				arrowBtn.add_theme_font_size_override("font_size", valueFontSize)
 			elif child is Label:
 				var valLbl: Label = child as Label
 				valLbl.custom_minimum_size.x = valueMinWidth
@@ -952,8 +955,8 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 	var mainTopOffset: float = safeTop + 72.0
 
 	if isPortrait:
-		bottomBarHeight = 228.0 + safeBottom
-		mainTopOffset = safeTop + 122.0
+		bottomBarHeight = 256.0 + safeBottom
+		mainTopOffset = safeTop + 132.0
 		if is_instance_valid(portraitBottomRow2):
 			for tName: String in toggleNames:
 				var tNode: Control = bottomBar.find_child(tName, true, false) as Control
@@ -964,16 +967,16 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 				if tNode != null:
 					var lbl: Label = tNode.get_node_or_null("ItemLabel") as Label
 					if lbl != null:
-						lbl.add_theme_font_size_override("font_size", 19)
+						lbl.add_theme_font_size_override("font_size", 25)
 			portraitBottomRow2.anchor_left = 0.0
 			portraitBottomRow2.anchor_top = 0.0
 			portraitBottomRow2.anchor_right = 1.0
 			portraitBottomRow2.anchor_bottom = 0.0
 			portraitBottomRow2.offset_left = safeLeft + 76.0
-			portraitBottomRow2.offset_top = 128.0
+			portraitBottomRow2.offset_top = 140.0
 			portraitBottomRow2.offset_right = -(safeRight + 14.0)
-			portraitBottomRow2.offset_bottom = 208.0
-			portraitBottomRow2.add_theme_constant_override("separation", 14)
+			portraitBottomRow2.offset_bottom = 236.0
+			portraitBottomRow2.add_theme_constant_override("separation", 18)
 			portraitBottomRow2.visible = true
 		if sepNode != null:
 			sepNode.visible = false
@@ -984,24 +987,24 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 		bottomHBox.anchor_top = 0.0
 		bottomHBox.anchor_right = 1.0
 		bottomHBox.anchor_bottom = 0.0
-		bottomHBox.offset_left = safeLeft + 14.0
+		bottomHBox.offset_left = safeLeft + 10.0
 		bottomHBox.offset_top = 14.0
-		bottomHBox.offset_right = -(safeRight + 14.0)
-		bottomHBox.offset_bottom = 114.0
-		bottomHBox.add_theme_constant_override("separation", 10)
+		bottomHBox.offset_right = -(safeRight + 10.0)
+		bottomHBox.offset_bottom = 130.0
+		bottomHBox.add_theme_constant_override("separation", 8)
 		for itemName: String in ["AntiAliasingItem", "QualityItem", "VolumeItem"]:
-			configureStartPageSettingBox(bottomHBox.get_node_or_null(itemName) as Control, 172.0, Vector2(38.0, 38.0), 66.0, 20, 18)
-		configureStartPageSettingBox(bottomHBox.get_node_or_null("LatencyItem") as Control, 244.0, Vector2(34.0, 38.0), 68.0, 20, 17)
+			configureStartPageSettingBox(bottomHBox.get_node_or_null(itemName) as Control, 188.0, Vector2(36.0, 42.0), 82.0, 26, 24)
+		configureStartPageSettingBox(bottomHBox.get_node_or_null("LatencyItem") as Control, 268.0, Vector2(36.0, 42.0), 88.0, 26, 23)
 
 		if infoBtn != null:
 			infoBtn.anchor_left = 0.0
 			infoBtn.anchor_top = 1.0
 			infoBtn.anchor_right = 0.0
 			infoBtn.anchor_bottom = 1.0
-			infoBtn.offset_left = safeLeft + 20.0
-			infoBtn.offset_right = safeLeft + 62.0
-			infoBtn.offset_top = -(safeBottom + 86.0)
-			infoBtn.offset_bottom = -(safeBottom + 44.0)
+			infoBtn.offset_left = safeLeft + 18.0
+			infoBtn.offset_right = safeLeft + 66.0
+			infoBtn.offset_top = -(safeBottom + 94.0)
+			infoBtn.offset_bottom = -(safeBottom + 46.0)
 		if is_instance_valid(startPageDemoButton):
 			startPageDemoButton.anchor_left = 0.0
 			startPageDemoButton.anchor_top = 0.0
@@ -1009,21 +1012,21 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 			startPageDemoButton.anchor_bottom = 0.0
 			startPageDemoButton.offset_left = safeLeft + 22.0
 			startPageDemoButton.offset_top = safeTop + 16.0
-			startPageDemoButton.offset_right = safeLeft + 188.0
-			startPageDemoButton.offset_bottom = safeTop + 62.0
-			startPageDemoButton.add_theme_font_size_override("font_size", 17)
+			startPageDemoButton.offset_right = safeLeft + 216.0
+			startPageDemoButton.offset_bottom = safeTop + 68.0
+			startPageDemoButton.add_theme_font_size_override("font_size", 23)
 		if topBar != null:
 			topBar.anchor_left = 0.0
 			topBar.anchor_top = 0.0
 			topBar.anchor_right = 1.0
 			topBar.anchor_bottom = 0.0
 			topBar.offset_left = safeLeft + 22.0
-			topBar.offset_top = safeTop + 72.0
+			topBar.offset_top = safeTop + 78.0
 			topBar.offset_right = -(safeRight + 22.0)
-			topBar.offset_bottom = safeTop + 114.0
+			topBar.offset_bottom = safeTop + 124.0
 		if hintLabel != null:
 			hintLabel.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			hintLabel.add_theme_font_size_override("font_size", 17)
+			hintLabel.add_theme_font_size_override("font_size", 24)
 	elif isCompact:
 		bottomBarHeight = 196.0 + safeBottom
 		mainTopOffset = safeTop + 72.0
@@ -1195,6 +1198,7 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 		var heading: Control = mainPanel.get_node("TrackHeading") as Control
 		var prompt: Label = mainPanel.get_node("StartPrompt") as Label
 		prompt.text = getStartPromptText()
+		prompt.add_theme_font_size_override("font_size", 28 if isPortrait else 22)
 		if isPortrait:
 			heading.anchor_left = 0.0
 			heading.anchor_right = 1.0
@@ -1208,10 +1212,10 @@ func applyViewportOrientationLayout(usePortraitUI: bool) -> void:
 			prompt.anchor_right = 0.5
 			prompt.anchor_top = 0.84
 			prompt.anchor_bottom = 0.84
-			prompt.offset_left = -150.0
-			prompt.offset_right = 150.0
-			prompt.offset_top = -32.0
-			prompt.offset_bottom = 32.0
+			prompt.offset_left = -180.0
+			prompt.offset_right = 180.0
+			prompt.offset_top = -37.0
+			prompt.offset_bottom = 37.0
 		else:
 			var leftMargin: float = safeLeft + (64.0 if isCompact else 100.0)
 			heading.anchor_left = 0.0

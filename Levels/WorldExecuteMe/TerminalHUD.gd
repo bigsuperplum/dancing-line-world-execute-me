@@ -358,16 +358,16 @@ func updateLayout() -> void:
 
 	headerStack.add_theme_constant_override("separation", scaledPx(7.0 if portrait else 9.0))
 	headerTopRow.add_theme_constant_override("separation", scaledPx(12.0 if portrait else 20.0))
-	titleLabel.add_theme_font_size_override("font_size", scaledPx(16.0 if portrait else (18.0 if compact else 20.0)))
-	progressLabel.add_theme_font_size_override("font_size", scaledPx(22.0 if portrait else (24.0 if compact else 26.0)))
-	collectionLabel.add_theme_font_size_override("font_size", scaledPx(13.0 if portrait else 14.0))
-	creditLabel.add_theme_font_size_override("font_size", scaledPx(10.0 if portrait else 11.0))
-	statusLabel.add_theme_font_size_override("font_size", scaledPx(10.0 if portrait else 11.0))
-	chapterLabel.add_theme_font_size_override("font_size", scaledPx(12.0 if portrait else 13.0))
-	timingLabel.add_theme_font_size_override("font_size", scaledPx(13.0 if portrait else 14.0))
-	timingLabel.custom_minimum_size.y = 20.0 * uiScale
+	titleLabel.add_theme_font_size_override("font_size", scaledPx(22.0 if portrait else (18.0 if compact else 20.0)))
+	progressLabel.add_theme_font_size_override("font_size", scaledPx(30.0 if portrait else (24.0 if compact else 26.0)))
+	collectionLabel.add_theme_font_size_override("font_size", scaledPx(19.0 if portrait else 14.0))
+	creditLabel.add_theme_font_size_override("font_size", scaledPx(14.0 if portrait else 11.0))
+	statusLabel.add_theme_font_size_override("font_size", scaledPx(15.0 if portrait else 11.0))
+	chapterLabel.add_theme_font_size_override("font_size", scaledPx(18.0 if portrait else 13.0))
+	timingLabel.add_theme_font_size_override("font_size", scaledPx(19.0 if portrait else 14.0))
+	timingLabel.custom_minimum_size.y = (28.0 if portrait else 20.0) * uiScale
 	controlsLabel.text = getControlHintText()
-	controlsLabel.add_theme_font_size_override("font_size", scaledPx(11.0 if portrait else 12.0))
+	controlsLabel.add_theme_font_size_override("font_size", scaledPx(16.0 if portrait else 12.0))
 	creditLabel.visible = not portrait
 	meter.custom_minimum_size.y = maxf(1.0, roundf((1.5 if portrait else 2.0) * uiScale))
 
@@ -380,26 +380,26 @@ func updateLayout() -> void:
 	var leftClearance: float = safeLeft + interfaceInset
 	var symmetricInset: float = maxf(leftClearance, rightClearance)
 
-	chapterBanner.add_theme_font_size_override("font_size", scaledPx(14.0 if portrait else 15.0))
+	chapterBanner.add_theme_font_size_override("font_size", scaledPx(20.0 if portrait else 15.0))
 	chapterBanner.add_theme_constant_override("shadow_outline_size", scaledPx(3.0))
 	chapterBanner.offset_left = leftClearance
 	chapterBanner.offset_right = -rightClearance
 	chapterBanner.offset_top = safeTop
 
-	latencyToastLabel.add_theme_font_size_override("font_size", scaledPx(13.0))
+	latencyToastLabel.add_theme_font_size_override("font_size", scaledPx(18.0 if portrait else 13.0))
 	latencyToastLabel.add_theme_constant_override("shadow_outline_size", scaledPx(3.0))
 	latencyToastLabel.offset_left = leftClearance
 	latencyToastLabel.offset_right = -rightClearance
 	latencyToastLabel.offset_top = safeTop
 
-	introToastLabel.add_theme_font_size_override("font_size", scaledPx(14.0 if portrait else 13.0))
+	introToastLabel.add_theme_font_size_override("font_size", scaledPx(20.0 if portrait else 13.0))
 	introToastLabel.add_theme_constant_override("line_spacing", scaledPx(5.0 if portrait else 4.0))
 	introToastLabel.add_theme_constant_override("shadow_outline_size", scaledPx(3.0))
 	introToastLabel.offset_left = symmetricInset
 	introToastLabel.offset_right = -symmetricInset
 	introToastLabel.offset_top = safeTop
 
-	autoBadgeLabel.add_theme_font_size_override("font_size", scaledPx(13.0 if portrait else 12.0))
+	autoBadgeLabel.add_theme_font_size_override("font_size", scaledPx(18.0 if portrait else 12.0))
 	autoBadgeLabel.add_theme_constant_override("shadow_outline_size", scaledPx(3.0))
 	autoBadgeLabel.offset_left = leftClearance
 	autoBadgeLabel.offset_right = -rightClearance
@@ -423,17 +423,17 @@ func updateLayout() -> void:
 	modalTopRule.custom_minimum_size.y = maxf(2.0, roundf(3.0 * uiScale))
 	modalTitleRule.custom_minimum_size.y = maxf(1.0, roundf(1.0 * uiScale))
 	modalButtonRule.custom_minimum_size.y = maxf(1.0, roundf(1.0 * uiScale))
-	modalEyebrow.add_theme_font_size_override("font_size", scaledPx(10.0 if portrait else 11.0))
-	modalTitle.add_theme_font_size_override("font_size", scaledPx(23.0 if portrait else 30.0))
-	modalBody.add_theme_font_size_override("font_size", scaledPx(14.5 if portrait else 16.0))
+	modalEyebrow.add_theme_font_size_override("font_size", scaledPx(15.0 if portrait else 11.0))
+	modalTitle.add_theme_font_size_override("font_size", scaledPx(30.0))
+	modalBody.add_theme_font_size_override("font_size", scaledPx(20.0 if portrait else 16.0))
 	modalBody.add_theme_constant_override("line_spacing", scaledPx(5.0 if portrait else 6.0))
 
 	buttonsBox.add_theme_constant_override("separation", scaledPx(10.0 if portrait else 12.0))
 	var buttonHeight: float = (44.0 if portrait else 46.0) * uiScale
 	playButton.custom_minimum_size = Vector2(0.0, buttonHeight)
 	autoButton.custom_minimum_size = Vector2(0.0, buttonHeight)
-	playButton.add_theme_font_size_override("font_size", scaledPx(14.0 if portrait else 15.0))
-	autoButton.add_theme_font_size_override("font_size", scaledPx(14.0 if portrait else 15.0))
+	playButton.add_theme_font_size_override("font_size", scaledPx(20.0 if portrait else 15.0))
+	autoButton.add_theme_font_size_override("font_size", scaledPx(20.0 if portrait else 15.0))
 
 	centerModal()
 
