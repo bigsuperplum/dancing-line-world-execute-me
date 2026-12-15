@@ -9,12 +9,32 @@ extends RefCounted
 const SETTINGS_PATH: String = "user://settings.cfg"
 const SECTION: String = "audio"
 
+static var _pendingSaveGen: int = 0
+static var _pendingDelay: float = 0.0
+static var _pendingVolume: float = 1.0
+
 ## 保存当前延迟和音量设置
 static func save_settings(delay: float, volume: float) -> void:
+	_pendingDelay = delay
+	_pendingVolume = volume
+	_pendingSaveGen += 1
+	var gen: int = _pendingSaveGen
+	var mainLoop: MainLoop = Engine.get_main_loop()
+	if mainLoop is SceneTree and DisplayServer.get_name() != "headless":
+		var tree: SceneTree = mainLoop as SceneTree
+		var timer: SceneTreeTimer = tree.create_timer(0.35, true)
+		if timer != null:
+			timer.timeout.connect(_flush_save_settings.bind(gen))
+			return
+	_flush_save_settings(gen)
+
+static func _flush_save_settings(gen: int) -> void:
+	if gen != _pendingSaveGen:
+		return
 	var config: ConfigFile = ConfigFile.new()
 	config.load(SETTINGS_PATH)
-	config.set_value(SECTION, "music_delay", delay)
-	config.set_value(SECTION, "music_volume", volume)
+	config.set_value(SECTION, "music_delay", _pendingDelay)
+	config.set_value(SECTION, "music_volume", _pendingVolume)
 	var error: Error = config.save(SETTINGS_PATH)
 	if error != OK:
 		push_error("SetLatency.gd: failed to save settings (%s)" % error_string(error))

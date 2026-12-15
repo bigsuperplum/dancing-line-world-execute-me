@@ -15,6 +15,11 @@ static var postProcessEnabled: bool = true
 
 static var shadowDefaults: Dictionary[int, bool] = {}
 static var postProcessDefaults: Dictionary[int, Dictionary] = {}
+static var _cachedLightsSceneId: int = 0
+static var _cachedLights: Array[Light3D] = []
+static var _lastShadowAtlasSize: int = -1
+static var _lastShadowAtlas16Bit: bool = true
+static var _pendingSaveGen: int = 0
 
 static func setLevel(value: int) -> void:
 	qualityLevel = clampi(value, 0, 3)
@@ -54,6 +59,20 @@ static func loadSettings() -> Dictionary:
 	}
 
 static func saveSettings() -> void:
+	_pendingSaveGen += 1
+	var gen: int = _pendingSaveGen
+	var mainLoop: MainLoop = Engine.get_main_loop()
+	if mainLoop is SceneTree and DisplayServer.get_name() != "headless":
+		var tree: SceneTree = mainLoop as SceneTree
+		var timer: SceneTreeTimer = tree.create_timer(0.35, true)
+		if timer != null:
+			timer.timeout.connect(_flushSaveSettings.bind(gen))
+			return
+	_flushSaveSettings(gen)
+
+static func _flushSaveSettings(gen: int) -> void:
+	if gen != _pendingSaveGen:
+		return
 	var config: ConfigFile = ConfigFile.new()
 	config.load(SETTINGS_PATH)
 	config.set_value(SECTION, "quality_level", qualityLevel)
@@ -68,34 +87,45 @@ static func applyToScene(viewport: Viewport, sceneTree: SceneTree, environment: 
 	applyAntialiasing(viewport)
 	applyShadows(sceneTree)
 	applyPostProcess(environment)
-	applyRenderingQuality()
+	if not OS.has_feature("web"):
+		applyRenderingQuality()
 	if sceneTree:
 		sceneTree.call_group("active_by_quality", "applyQuality", qualityLevel)
 
 static func applyAntialiasing(viewport: Viewport) -> void:
 	if not viewport:
 		return
+	var targetMsaa: Viewport.MSAA = Viewport.MSAA_DISABLED
 	match antiAliasLevel:
 		0:
-			viewport.msaa_3d = Viewport.MSAA_DISABLED
+			targetMsaa = Viewport.MSAA_DISABLED
 		1:
-			viewport.msaa_3d = Viewport.MSAA_2X
+			targetMsaa = Viewport.MSAA_2X
 		2:
-			viewport.msaa_3d = Viewport.MSAA_4X
+			targetMsaa = Viewport.MSAA_4X
 		_:
-			viewport.msaa_3d = Viewport.MSAA_8X
+			targetMsaa = Viewport.MSAA_8X
+	if viewport.msaa_3d != targetMsaa:
+		viewport.msaa_3d = targetMsaa
+
+static func applyShadowAtlasSize(targetSize: int, is16Bits: bool = true) -> void:
+	if _lastShadowAtlasSize == targetSize and _lastShadowAtlas16Bit == is16Bits:
+		return
+	_lastShadowAtlasSize = targetSize
+	_lastShadowAtlas16Bit = is16Bits
+	RenderingServer.directional_shadow_atlas_set_size(targetSize, is16Bits)
 
 static func applyRenderingQuality() -> void:
 	# 根据画质档位调节阴影贴图分辨率
 	match qualityLevel:
 		0:
-			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			applyShadowAtlasSize(1024, true)
 		1:
-			RenderingServer.directional_shadow_atlas_set_size(2048, true)
+			applyShadowAtlasSize(2048, true)
 		2:
-			RenderingServer.directional_shadow_atlas_set_size(4096, true)
+			applyShadowAtlasSize(4096, true)
 		_:
-			RenderingServer.directional_shadow_atlas_set_size(4096, true)
+			applyShadowAtlasSize(4096, true)
 
 static func applyShadows(sceneTree: SceneTree) -> void:
 	if not sceneTree:
@@ -103,15 +133,24 @@ static func applyShadows(sceneTree: SceneTree) -> void:
 	var root: Node = sceneTree.current_scene
 	if not root:
 		return
-	var lightNodes: Array[Node] = root.find_children("*", "Light3D", true, false)
-	for node: Node in lightNodes:
-		var light: Light3D = node as Light3D
-		if not light:
+	var sceneId: int = root.get_instance_id()
+	if _cachedLightsSceneId != sceneId or _cachedLights.is_empty():
+		_cachedLightsSceneId = sceneId
+		_cachedLights.clear()
+		var lightNodes: Array[Node] = root.find_children("*", "Light3D", true, false)
+		for node: Node in lightNodes:
+			var foundLight: Light3D = node as Light3D
+			if foundLight != null:
+				_cachedLights.append(foundLight)
+	for light: Light3D in _cachedLights:
+		if not is_instance_valid(light):
 			continue
 		var instanceId: int = light.get_instance_id()
 		if not shadowDefaults.has(instanceId):
 			shadowDefaults[instanceId] = light.shadow_enabled
-		light.shadow_enabled = bool(shadowDefaults[instanceId]) if shadowsEnabled else false
+		var targetEnabled: bool = bool(shadowDefaults[instanceId]) if shadowsEnabled else false
+		if light.shadow_enabled != targetEnabled:
+			light.shadow_enabled = targetEnabled
 
 static func applyPostProcess(environment: Environment) -> void:
 	if not environment:
@@ -124,7 +163,9 @@ static func applyPostProcess(environment: Environment) -> void:
 		postProcessDefaults[instanceId] = defaults
 	var savedDefaults: Dictionary = postProcessDefaults[instanceId]
 	for propertyName: StringName in savedDefaults:
-		environment.set(propertyName, savedDefaults[propertyName] if postProcessEnabled else false)
+		var targetVal: Variant = savedDefaults[propertyName] if postProcessEnabled else false
+		if environment.get(propertyName) != targetVal:
+			environment.set(propertyName, targetVal)
 
 static func _get_post_process_properties(environment: Environment) -> Array[StringName]:
 	var supported: Array[StringName] = []

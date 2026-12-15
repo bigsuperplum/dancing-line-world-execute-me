@@ -282,6 +282,8 @@ var bgJumpGlowTex: GradientTexture2D = null
 var bgPendingStoryScript: Script = null
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
+var lastStartPageUiClickUsec: int = -1000000
+var lastShadowFilterQuality: int = -1
 var environment: Environment
 var skyMaterial: ShaderMaterial
 var roadMaterial: ShaderMaterial
@@ -2102,19 +2104,25 @@ func onStartPageRequested() -> void:
 	requestStart(useAuto)
 
 func onStartPageAutoToggled(isOn: bool) -> void:
+	lastStartPageUiClickUsec = Time.get_ticks_usec()
 	setAutoCompleteEnabled(isOn, false)
 
 func onStartPageSettingChanged(key: String, value: Variant) -> void:
+	lastStartPageUiClickUsec = Time.get_ticks_usec()
 	match key:
 		"latency":
 			offsetMs = roundi(float(value) * 1000.0)
-		"quality", "antialiasing":
+		"antialiasing":
+			GraphicsQuality.applyAntialiasing(get_viewport())
+		"quality":
 			applyPerformanceProfile()
 
 func onStartPageShadowToggled(_isOn: bool) -> void:
+	lastStartPageUiClickUsec = Time.get_ticks_usec()
 	applyPerformanceProfile()
 
 func onStartPagePostToggled(_isOn: bool) -> void:
+	lastStartPageUiClickUsec = Time.get_ticks_usec()
 	applyPerformanceProfile()
 
 func isWebProfileActive() -> bool:
@@ -2464,12 +2472,17 @@ func makeMaterial(color: Color, emission: float = 0.0) -> StandardMaterial3D:
 func applyShadowSettings() -> void:
 	applyPerformanceProfile()
 
+func setDirectionalShadowFilterQuality(quality: RenderingServer.ShadowQuality) -> void:
+	if lastShadowFilterQuality == int(quality):
+		return
+	lastShadowFilterQuality = int(quality)
+	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
+
 func applyPerformanceProfile() -> void:
 	idleStartPageSnapped = false
 	var webProfile: bool = isWebProfileActive()
 	var q: int = GraphicsQuality.qualityLevel
 	var vp: Viewport = get_viewport()
-	GraphicsQuality.applyRenderingQuality()
 	GraphicsQuality.applyAntialiasing(vp)
 	var light: DirectionalLight3D = $BasicOBJ_Group/DirectionalLight3D
 	if light:
@@ -2479,8 +2492,8 @@ func applyPerformanceProfile() -> void:
 	if webProfile:
 		var mobileWeb: bool = isMobileWeb()
 		if q <= 0:
-			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD)
+			GraphicsQuality.applyShadowAtlasSize(512 if mobileWeb else 1024, true)
+			setDirectionalShadowFilterQuality(RenderingServer.SHADOW_QUALITY_HARD)
 			if light:
 				light.shadow_enabled = false
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -2502,8 +2515,8 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", true)
 		elif q == 1:
-			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
+			GraphicsQuality.applyShadowAtlasSize(512 if mobileWeb else 1024, true)
+			setDirectionalShadowFilterQuality(RenderingServer.SHADOW_QUALITY_HARD if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 			if light:
 				light.shadow_enabled = (not mobileWeb) and GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -2525,8 +2538,8 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", false)
 		elif q == 2:
-			RenderingServer.directional_shadow_atlas_set_size(1024 if mobileWeb else 2048, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+			GraphicsQuality.applyShadowAtlasSize(1024 if mobileWeb else 2048, true)
+			setDirectionalShadowFilterQuality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if mobileWeb else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -2548,8 +2561,8 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", mobileWeb)
 				mvDirection.set("webMinimalPostEnabled", false)
 		else:
-			RenderingServer.directional_shadow_atlas_set_size(1024 if mobileWeb else 2048, true)
-			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+			GraphicsQuality.applyShadowAtlasSize(1024 if mobileWeb else 2048, true)
+			setDirectionalShadowFilterQuality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
 			if light:
 				light.shadow_enabled = GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if mobileWeb else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -2571,6 +2584,7 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", false)
 				mvDirection.set("webMinimalPostEnabled", false)
 	else:
+		GraphicsQuality.applyRenderingQuality()
 		if light:
 			light.shadow_enabled = GraphicsQuality.shadowsEnabled
 			light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -9521,15 +9535,17 @@ func updateWebPerfTelemetry(delta: float) -> void:
 func _process(delta: float) -> void:
 	var _gdT0: int = Time.get_ticks_usec() if webPerfTelemetryEnabled else 0
 	if isWebProfileActive() and not running and not paused and not demoModeActive and not isChartStudioOpen():
-		if not bgBuildComplete:
-			if bgStartFramesWaited < 2 and not counting:
-				bgStartFramesWaited += 1
-			else:
-				stepBackgroundWorldBuild(250000)
-				if bgBuildComplete and not webShaderPrewarmCompleted:
-					startWebShaderPrewarm()
-		elif isWebShaderPrewarmActive():
-			stepWebShaderPrewarm()
+		var yieldForUiClick: bool = (not counting) and (Time.get_ticks_usec() - lastStartPageUiClickUsec < 350000)
+		if not yieldForUiClick:
+			if not bgBuildComplete:
+				if bgStartFramesWaited < 2 and not counting:
+					bgStartFramesWaited += 1
+				else:
+					stepBackgroundWorldBuild(250000)
+					if bgBuildComplete and not webShaderPrewarmCompleted:
+						startWebShaderPrewarm()
+			elif isWebShaderPrewarmActive():
+				stepWebShaderPrewarm()
 	syncTouchPauseButtonVisibility()
 	if paused:
 		updateWebPerfTelemetry(delta)
