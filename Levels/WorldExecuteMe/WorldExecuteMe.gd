@@ -282,7 +282,6 @@ var bgJumpGlowTex: GradientTexture2D = null
 var bgPendingStoryScript: Script = null
 var lastScreenTouchTurnUsec: int = -1000000
 var lastPauseButtonUsec: int = -1000000
-var activeTouchIndices: Dictionary = {}
 var environment: Environment
 var skyMaterial: ShaderMaterial
 var roadMaterial: ShaderMaterial
@@ -10258,17 +10257,6 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var touchEv: InputEventScreenTouch = event as InputEventScreenTouch
 		if touchEv.pressed:
-			if touchEv.index != 0:
-				activeTouchIndices[touchEv.index] = true
-				return
-			var hasOtherFinger: bool = false
-			for fingerKey: Variant in activeTouchIndices.keys():
-				if int(fingerKey) != 0:
-					hasOtherFinger = true
-					break
-			activeTouchIndices[0] = true
-			if hasOtherFinger:
-				return
 			if is_instance_valid(touchPauseButton) and touchPauseButton.visible and touchPauseButton.get_global_rect().has_point(touchEv.position):
 				lastScreenTouchTurnUsec = Time.get_ticks_usec()
 				onTouchPauseButtonPressed()
@@ -10279,8 +10267,6 @@ func _input(event: InputEvent) -> void:
 				onStartPageRequested()
 				get_viewport().set_input_as_handled()
 				return
-		else:
-			activeTouchIndices.erase(touchEv.index)
 		return
 	if event is InputEventKey:
 		var keyEv: InputEventKey = event as InputEventKey
@@ -10400,18 +10386,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		var touchEv2: InputEventScreenTouch = event as InputEventScreenTouch
 		if not touchEv2.pressed:
 			return
-		if touchEv2.index != 0:
-			return
-		var hasSecondaryFinger: bool = false
-		for fingerKey2: Variant in activeTouchIndices.keys():
-			if int(fingerKey2) != 0:
-				hasSecondaryFinger = true
-				break
-		if hasSecondaryFinger:
-			return
 		if isPointOverInteractiveUI(touchEv2.position):
 			return
-		lastScreenTouchTurnUsec = Time.get_ticks_usec()
+		var nowTouchUsec: int = Time.get_ticks_usec()
+		if nowTouchUsec - lastScreenTouchTurnUsec < 15000:
+			return
+		lastScreenTouchTurnUsec = nowTouchUsec
 		handleGameplayTurnTap(true)
 		return
 	if event.is_action_pressed("turn"):
