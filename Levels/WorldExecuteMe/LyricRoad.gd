@@ -64,6 +64,7 @@ const TAKEOFF_PROTECTED_ANCHORS: Array[Vector2] = [
 ]
 const DRAW: Shader = preload("res://Levels/WorldExecuteMe/LyricSurface.gdshader")
 const Relief = preload("res://Levels/WorldExecuteMe/MemoryStage.gd").Relief
+const WEMShared = preload("res://Levels/WorldExecuteMe/SharedShaders.gd")
 
 # Start times of the short runs with space for an inside cut.
 const CORNER_STARTS: Array[int] = [
@@ -119,7 +120,15 @@ var postCount: int = 0
 var cardCount: int = 0
 var railFaces: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var floorFaces: PackedVector3Array = []
-var meshTool: SurfaceTool
+var _mVerts: PackedVector3Array = PackedVector3Array()
+var _mNorms: PackedVector3Array = PackedVector3Array()
+var _mUv: PackedVector2Array = PackedVector2Array()
+var _mUv2: PackedVector2Array = PackedVector2Array()
+var _mCols: PackedColorArray = PackedColorArray()
+var _barrierBodyMats: Dictionary = {}
+var _barrierTrimMats: Dictionary = {}
+var _barrierMergedMat: ShaderMaterial = null
+var _barriersMerged: bool = false
 var chunkStart: float = 0.0
 var chunkEnd: float = 0.0
 var currentCard: int = 0
@@ -415,6 +424,7 @@ func beginBuild(ownerLevel: Node3D, syncSurfaceUntilTime: float = 28.0) -> void:
 	stages.append(_creationStageNode)
 	_stageStepIdx = 0
 	_stagesDone = false
+	_barriersMerged = false
 	updateWorld(0.0, 0.0)
 
 func builtSurfaceTime() -> float:
@@ -497,6 +507,7 @@ func stepRemainingStages(budgetUsec: int = 8000) -> bool:
 				stages.append(punchStage)
 				press = punchStage
 				_stagesDone = true
+				mergeStaticBarrierChildren()
 				updateWorld(float(level.get("songTime")) if is_instance_valid(level) else 0.0, 0.0)
 				return true
 		if budgetUsec > 0 and (Time.get_ticks_usec() - startedUsec) >= budgetUsec:
@@ -509,6 +520,7 @@ func build(ownerLevel: Node3D) -> void:
 		pass
 	while not stepRemainingStages(-1):
 		pass
+	mergeStaticBarrierChildren()
 
 func restoreAt(t: float) -> void:
 	var endIndex: int = level.turns.bsearch(t)
@@ -651,24 +663,11 @@ func buildCorridorTickMesh() -> ArrayMesh:
 	m.block(Vector3(0.0, 0.50, 0.0), Vector3(1.0, 1.0, 1.0), Color.WHITE)
 	return m.finish()
 
-func createCorridorTickMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded;
-
-varying vec3 v_col;
-
-void vertex() {
-	v_col = COLOR.rgb;
-}
-
-void fragment() {
-	ALBEDO = v_col;
-}
-"""
-	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+func createCorridorTickMaterial() -> Material:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.vertex_color_use_as_albedo = true
 	return mat
 
 func buildCorridorCalibrationCues() -> void:
@@ -789,30 +788,9 @@ func buildChimeBarMesh(bodyColor: Color, tipColor: Color) -> ArrayMesh:
 	return m.finish()
 
 func createChimeBarMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 v_col;
-varying float v_x;
-
-void vertex() {
-	v_col = COLOR.rgb;
-	v_x = VERTEX.x;
-}
-
-void fragment() {
-	float tip = 1.0 - smoothstep(0.145, 0.175, v_x);
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = v_col * (0.92 + 0.14 * topLight);
-	ROUGHNESS = mix(0.32, 0.14, tip);
-	METALLIC = mix(0.16, 0.05, tip);
-	EMISSION = v_col * (0.24 + tip * 0.52 + topLight * 0.08);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_CHIME_BAR)
 	return mat
 
 func finalizeResonanceChimes() -> void:
@@ -829,8 +807,13 @@ func finalizeResonanceChimes() -> void:
 	if not cyanIndices.is_empty():
 		var mmCyan: MultiMesh = MultiMesh.new()
 		mmCyan.transform_format = MultiMesh.TRANSFORM_3D
+		mmCyan.use_colors = true
+		mmCyan.use_custom_data = true
 		mmCyan.mesh = buildChimeBarMesh(Color("3db8d6"), Color("b6f9ff"))
 		mmCyan.instance_count = cyanIndices.size()
+		for cSlot: int in range(cyanIndices.size()):
+			mmCyan.set_instance_color(cSlot, Color.WHITE)
+			mmCyan.set_instance_custom_data(cSlot, Color(0.0, 0.0, 0.0, 0.0))
 		chimeCyanMM = MultiMeshInstance3D.new()
 		chimeCyanMM.name = "ResonanceChimeCyanMM"
 		chimeCyanMM.multimesh = mmCyan
@@ -842,8 +825,13 @@ func finalizeResonanceChimes() -> void:
 	if not ceramicIndices.is_empty():
 		var mmCer: MultiMesh = MultiMesh.new()
 		mmCer.transform_format = MultiMesh.TRANSFORM_3D
+		mmCer.use_colors = true
+		mmCer.use_custom_data = true
 		mmCer.mesh = buildChimeBarMesh(Color("c6d6e6"), Color("ffffff"))
 		mmCer.instance_count = ceramicIndices.size()
+		for rSlot: int in range(ceramicIndices.size()):
+			mmCer.set_instance_color(rSlot, Color.WHITE)
+			mmCer.set_instance_custom_data(rSlot, Color(0.0, 0.0, 0.0, 0.0))
 		chimeCeramicMM = MultiMeshInstance3D.new()
 		chimeCeramicMM.name = "ResonanceChimeCeramicMM"
 		chimeCeramicMM.multimesh = mmCer
@@ -976,31 +964,282 @@ func barrier(t: float, side: int, length: float, depth: float, height: float, pa
 		unit.add_child(rackView)
 	else:
 		var lid: float = minf(0.12,height*0.22)
-		for i: int in range(2):
-			var box: BoxMesh = BoxMesh.new()
-			var panel: MeshInstance3D = MeshInstance3D.new()
-			var mat: StandardMaterial3D = StandardMaterial3D.new()
-			if i == 0:
-				box.size = shape.size
-				panel.position = hull.position
-				mat.albedo_color = paint
-			else:
-				box.size = Vector3(depth+0.024,lid,length+0.024)
-				panel.position.y = height-lid*0.52
-				mat.albedo_color = trim
-				mat.emission_enabled = true
-				mat.emission = trim * 0.52
-			panel.mesh = box
-			panel.material_override = mat
-			panel.visibility_range_end = 76.0
-			panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			unit.add_child(panel)
+		var bVerts: PackedVector3Array = PackedVector3Array()
+		var bNorms: PackedVector3Array = PackedVector3Array()
+		var bUvs: PackedVector2Array = PackedVector2Array()
+		var bUv2s: PackedVector2Array = PackedVector2Array()
+		var bCols: PackedColorArray = PackedColorArray()
+		_appendBakedBox(bVerts, bNorms, bUvs, bUv2s, bCols, hull.position, shape.size, paint, Color(0.0, 0.0, 0.0, 1.0), 1.0, 0.0)
+		var trimEmLin: Color = (trim * 0.52).srgb_to_linear()
+		_appendBakedBox(bVerts, bNorms, bUvs, bUv2s, bCols, Vector3(0.0, height - lid * 0.52, 0.0), Vector3(depth + 0.024, lid, length + 0.024), trim, trimEmLin, 1.0, 0.0)
+		var hullMesh: ArrayMesh = _buildBakedArrayMesh(bVerts, bNorms, bUvs, bUv2s, bCols)
+		var hullView: MeshInstance3D = MeshInstance3D.new()
+		hullView.name = "BarrierHull"
+		hullView.mesh = hullMesh
+		hullView.material_override = _getBarrierMergedMaterial()
+		hullView.visibility_range_end = 76.0
+		hullView.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		unit.add_child(hullView)
 	barriers.append(unit)
 	obstacleBodies.append(unit)
 	if travel > 0.0 or release >= 0.0:
 		var settleLead: float = 0.68 if chimeStyle else 0.34
 		mechanisms.append({"unit":unit,"base":p,"delta":SIDE*side*travel,"land":t-reach-settleLead,"release":release})
 	return unit
+
+func _getBarrierMergedMaterial() -> ShaderMaterial:
+	if _barrierMergedMat == null:
+		_barrierMergedMat = ShaderMaterial.new()
+		_barrierMergedMat.shader = WEMShared.getSharedLitVColShader()
+		_barrierMergedMat.set_shader_parameter(&"uMode", WEMShared.LIT_BAKED_BARRIER)
+	return _barrierMergedMat
+
+static func _appendBakedBox(verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, uv2s: PackedVector2Array, cols: PackedColorArray, center: Vector3, size: Vector3, colSrgb: Color, emLin: Color, roughVal: float, metalVal: float) -> void:
+	var h: Vector3 = size * 0.5
+	var p000: Vector3 = center + Vector3(-h.x, -h.y, -h.z)
+	var p100: Vector3 = center + Vector3( h.x, -h.y, -h.z)
+	var p110: Vector3 = center + Vector3( h.x,  h.y, -h.z)
+	var p010: Vector3 = center + Vector3(-h.x,  h.y, -h.z)
+	var p001: Vector3 = center + Vector3(-h.x, -h.y,  h.z)
+	var p101: Vector3 = center + Vector3( h.x, -h.y,  h.z)
+	var p111: Vector3 = center + Vector3( h.x,  h.y,  h.z)
+	var p011: Vector3 = center + Vector3(-h.x,  h.y,  h.z)
+	var packedCol: Color = Color(colSrgb.r, colSrgb.g, colSrgb.b, metalVal)
+	var packedUv: Vector2 = Vector2(emLin.r, emLin.g)
+	var packedUv2: Vector2 = Vector2(emLin.b, roughVal)
+	var faces: Array[Array] = [
+		[Vector3.UP,      p010, p110, p111, p011],
+		[Vector3.DOWN,    p001, p101, p100, p000],
+		[Vector3.LEFT,    p010, p011, p001, p000],
+		[Vector3.RIGHT,   p111, p110, p100, p101],
+		[Vector3.FORWARD, p110, p010, p000, p100],
+		[Vector3.BACK,    p011, p111, p101, p001],
+	]
+	var base: int = verts.size()
+	verts.resize(base + 36)
+	norms.resize(base + 36)
+	uvs.resize(base + 36)
+	uv2s.resize(base + 36)
+	cols.resize(base + 36)
+	var idx: int = base
+	for f: Array in faces:
+		var n: Vector3 = f[0] as Vector3
+		var v0: Vector3 = f[1] as Vector3
+		var v1: Vector3 = f[2] as Vector3
+		var v2: Vector3 = f[3] as Vector3
+		var v3: Vector3 = f[4] as Vector3
+		verts[idx] = v0; verts[idx + 1] = v1; verts[idx + 2] = v2
+		verts[idx + 3] = v0; verts[idx + 4] = v2; verts[idx + 5] = v3
+		for k: int in range(6):
+			norms[idx + k] = n
+			uvs[idx + k] = packedUv
+			uv2s[idx + k] = packedUv2
+			cols[idx + k] = packedCol
+		idx += 6
+
+static func _buildBakedArrayMesh(verts: PackedVector3Array, norms: PackedVector3Array, uvs: PackedVector2Array, uv2s: PackedVector2Array, cols: PackedColorArray) -> ArrayMesh:
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
+	arrays[Mesh.ARRAY_COLOR] = cols
+	var outMesh: ArrayMesh = ArrayMesh.new()
+	outMesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return outMesh
+
+static func _isStaticBarrierChild(mi: MeshInstance3D, hasRingPairHost: bool) -> bool:
+	var nm: String = str(mi.name)
+	if nm in ["BarrierHull", "Socket", "GuidePins", "Groove", "ObjectOutline", "Register", "Caliper", "Xylem", "LoopHeel", "HypnoticRim", "OpenBrace", "BrokenGate", "QuestionDot"]:
+		return true
+	if nm.begins_with("EraPodium_"):
+		return true
+	if hasRingPairHost and nm.begins_with("@MeshInstance3D@"):
+		return mi.mesh.get_aabb().size.y < 0.35
+	return false
+
+func _canBakeMaterialForBarrierMerge(mat: Material) -> bool:
+	if mat == _barrierMergedMat:
+		return true
+	if mat is StandardMaterial3D:
+		var sm: StandardMaterial3D = mat as StandardMaterial3D
+		return (
+			sm.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED
+			and sm.albedo_texture == null
+			and sm.blend_mode == BaseMaterial3D.BLEND_MODE_MIX
+			and not sm.no_depth_test
+			and sm.billboard_mode == BaseMaterial3D.BILLBOARD_DISABLED
+		)
+	return false
+
+func _appendMeshInstanceToBaked(mi: MeshInstance3D, outVerts: PackedVector3Array, outNorms: PackedVector3Array, outUvs: PackedVector2Array, outUv2s: PackedVector2Array, outCols: PackedColorArray) -> bool:
+	var srcMesh: Mesh = mi.mesh
+	if srcMesh == null:
+		return false
+	var surfCount: int = srcMesh.get_surface_count()
+	if surfCount <= 0:
+		return false
+	var xf: Transform3D = mi.transform
+	var nrmBasis: Basis = xf.basis.inverse().transposed()
+	var flipWind: bool = xf.basis.determinant() < 0.0
+	for s: int in range(surfCount):
+		if srcMesh is ArrayMesh and (srcMesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
+			return false
+		var mat: Material = mi.material_override
+		if mat == null:
+			mat = mi.get_surface_override_material(s)
+		if mat == null:
+			mat = srcMesh.surface_get_material(s)
+		if not _canBakeMaterialForBarrierMerge(mat):
+			return false
+		var arrays: Array = srcMesh.surface_get_arrays(s)
+		if arrays.is_empty():
+			continue
+		var sVerts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+		if sVerts.is_empty():
+			continue
+		var sNorms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL] as PackedVector3Array if arrays[Mesh.ARRAY_NORMAL] != null else PackedVector3Array()
+		var sCols: PackedColorArray = arrays[Mesh.ARRAY_COLOR] as PackedColorArray if arrays[Mesh.ARRAY_COLOR] != null else PackedColorArray()
+		var sUvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV] as PackedVector2Array if arrays[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+		var sUv2s: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV2] as PackedVector2Array if arrays[Mesh.ARRAY_TEX_UV2] != null else PackedVector2Array()
+		var sIdx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] as PackedInt32Array if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		var hasNorms: bool = sNorms.size() == sVerts.size()
+		var hasCols: bool = sCols.size() == sVerts.size()
+		var isBaked: bool = (mat == _barrierMergedMat) and hasCols and sUvs.size() == sVerts.size() and sUv2s.size() == sVerts.size()
+		var sm: StandardMaterial3D = mat as StandardMaterial3D if not isBaked else null
+		var isUnshaded: bool = sm != null and sm.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED
+		var albCol: Color = sm.albedo_color if sm != null else Color.WHITE
+		var albIsWhite: bool = albCol.is_equal_approx(Color.WHITE)
+		var albLin: Color = albCol.srgb_to_linear()
+		var emLin: Color = (sm.emission.srgb_to_linear() * sm.emission_energy_multiplier) if (sm != null and sm.emission_enabled) else Color(0.0, 0.0, 0.0, 1.0)
+		var roughVal: float = -1.0 if isUnshaded else (sm.roughness if sm != null else 1.0)
+		var metalVal: float = 0.0 if isUnshaded else (sm.metallic if sm != null else 0.0)
+		var useVCol: bool = sm != null and sm.vertex_color_use_as_albedo and hasCols
+		var vColSrgb: bool = sm != null and sm.vertex_color_is_srgb
+		var constUv: Vector2 = Vector2(emLin.r, emLin.g)
+		var constUv2: Vector2 = Vector2(emLin.b, roughVal)
+		var triIdxCount: int = sIdx.size() if not sIdx.is_empty() else sVerts.size()
+		if triIdxCount < 3 or (triIdxCount % 3) != 0:
+			continue
+		var dstBase: int = outVerts.size()
+		outVerts.resize(dstBase + triIdxCount)
+		outNorms.resize(dstBase + triIdxCount)
+		outUvs.resize(dstBase + triIdxCount)
+		outUv2s.resize(dstBase + triIdxCount)
+		outCols.resize(dstBase + triIdxCount)
+		var wIdx: int = dstBase
+		var k: int = 0
+		while k < triIdxCount:
+			var i0: int = sIdx[k] if not sIdx.is_empty() else k
+			var i1: int = sIdx[k + (2 if flipWind else 1)] if not sIdx.is_empty() else (k + (2 if flipWind else 1))
+			var i2: int = sIdx[k + (1 if flipWind else 2)] if not sIdx.is_empty() else (k + (1 if flipWind else 2))
+			var p0: Vector3 = xf * sVerts[i0]
+			var p1: Vector3 = xf * sVerts[i1]
+			var p2: Vector3 = xf * sVerts[i2]
+			var faceN: Vector3 = Vector3.UP
+			if not hasNorms:
+				var crossN: Vector3 = (p2 - p0).cross(p1 - p0)
+				faceN = crossN.normalized() if crossN.length_squared() > 1e-10 else Vector3.UP
+			var triIds: Array[int] = [i0, i1, i2]
+			var triPts: Array[Vector3] = [p0, p1, p2]
+			for c: int in range(3):
+				var vi: int = triIds[c]
+				outVerts[wIdx] = triPts[c]
+				if hasNorms:
+					var tn: Vector3 = nrmBasis * sNorms[vi]
+					outNorms[wIdx] = tn.normalized() if tn.length_squared() > 1e-10 else Vector3.UP
+				else:
+					outNorms[wIdx] = faceN
+				if isBaked:
+					outCols[wIdx] = sCols[vi]
+					outUvs[wIdx] = sUvs[vi]
+					outUv2s[wIdx] = sUv2s[vi]
+				else:
+					var finalSrgb: Color = albCol
+					if useVCol:
+						if albIsWhite:
+							finalSrgb = sCols[vi] if vColSrgb else sCols[vi].linear_to_srgb()
+						else:
+							var vLin: Color = sCols[vi].srgb_to_linear() if vColSrgb else sCols[vi]
+							finalSrgb = (vLin * albLin).linear_to_srgb()
+					outCols[wIdx] = Color(finalSrgb.r, finalSrgb.g, finalSrgb.b, metalVal)
+					outUvs[wIdx] = constUv
+					outUv2s[wIdx] = constUv2
+				wIdx += 1
+			k += 3
+	return true
+
+func mergeStaticBarrierChildren() -> void:
+	if _barriersMerged:
+		return
+	_barriersMerged = true
+	var mechUnits: Dictionary = {}
+	for m: Dictionary in mechanisms:
+		var u: Variant = m.get("unit")
+		if u != null:
+			mechUnits[u] = true
+	for unit: StaticBody3D in barriers:
+		if not is_instance_valid(unit):
+			continue
+		# Skip CreationStage flip-deploy chips whose direct MeshInstance3D children are referenced in deployMeshes.
+		if unit.has_node("Register") and not mechUnits.has(unit):
+			continue
+		var hasRingPairHost: bool = unit.has_node("Groove") or unit.has_node("ObjectOutline")
+		var bakedGroup: Array[MeshInstance3D] = []
+		var hostHull: MeshInstance3D = null
+		for ch: Node in unit.get_children():
+			if not (ch is MeshInstance3D):
+				continue
+			var mi: MeshInstance3D = ch as MeshInstance3D
+			if mi.get_child_count() > 0 or mi.mesh == null or not mi.visible:
+				continue
+			if not _isStaticBarrierChild(mi, hasRingPairHost):
+				continue
+			var actMat: Material = mi.material_override
+			if actMat == null and mi.mesh.get_surface_count() > 0:
+				actMat = mi.get_surface_override_material(0)
+				if actMat == null:
+					actMat = mi.mesh.surface_get_material(0)
+			if _canBakeMaterialForBarrierMerge(actMat):
+				bakedGroup.append(mi)
+				if mi.name == &"BarrierHull":
+					hostHull = mi
+		if bakedGroup.size() < 2:
+			continue
+		var outVerts: PackedVector3Array = PackedVector3Array()
+		var outNorms: PackedVector3Array = PackedVector3Array()
+		var outUvs: PackedVector2Array = PackedVector2Array()
+		var outUv2s: PackedVector2Array = PackedVector2Array()
+		var outCols: PackedColorArray = PackedColorArray()
+		var mergedList: Array[MeshInstance3D] = []
+		var maxVisRange: float = 0.0
+		var anyZeroVisRange: bool = false
+		for mi: MeshInstance3D in bakedGroup:
+			var prevLen: int = outVerts.size()
+			if _appendMeshInstanceToBaked(mi, outVerts, outNorms, outUvs, outUv2s, outCols):
+				mergedList.append(mi)
+				if mi.visibility_range_end <= 0.0:
+					anyZeroVisRange = true
+				else:
+					maxVisRange = maxf(maxVisRange, mi.visibility_range_end)
+			else:
+				outVerts.resize(prevLen)
+				outNorms.resize(prevLen)
+				outUvs.resize(prevLen)
+				outUv2s.resize(prevLen)
+				outCols.resize(prevLen)
+		if mergedList.size() < 2 or outVerts.is_empty():
+			continue
+		var targetHost: MeshInstance3D = hostHull if (hostHull != null and mergedList.has(hostHull)) else mergedList[0]
+		targetHost.mesh = _buildBakedArrayMesh(outVerts, outNorms, outUvs, outUv2s, outCols)
+		targetHost.transform = Transform3D.IDENTITY
+		targetHost.material_override = _getBarrierMergedMaterial()
+		targetHost.visibility_range_end = 0.0 if anyZeroVisRange else maxVisRange
+		targetHost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for mi: MeshInstance3D in mergedList:
+			if mi != targetHost:
+				mi.queue_free()
 
 func moveBarriers(time: float) -> void:
 	var count: int = mechanisms.size()
@@ -1292,34 +1531,9 @@ func buildDynamicRailMesh() -> ArrayMesh:
 	return m.finish()
 
 func createDynamicRailMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 v_col;
-varying float v_y;
-varying float v_x;
-
-void vertex() {
-	v_col = COLOR.rgb;
-	v_y = VERTEX.y;
-	v_x = VERTEX.x;
-}
-
-void fragment() {
-	float crest = smoothstep(0.74, 0.80, v_y);
-	float innerWall = (1.0 - smoothstep(0.04, 0.14, v_x)) * 0.58;
-	float lit = max(crest, innerWall);
-	vec3 bodyCol = v_col * 0.14 + vec3(0.015, 0.025, 0.042);
-	ALBEDO = mix(bodyCol, v_col, lit);
-	EMISSION = bodyCol * 0.08 + v_col * (crest * 0.85 + innerWall * 0.28);
-	METALLIC = 0.22;
-	ROUGHNESS = mix(0.45, 0.20, crest);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_DYNAMIC_RAIL)
 	return mat
 
 func buildDynamicRails() -> void:
@@ -1358,8 +1572,11 @@ func buildDynamicRails() -> void:
 		var mm: MultiMesh = MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
+		mm.use_custom_data = true
 		mm.mesh = railMesh
 		mm.instance_count = entries.size()
+		for rIdx: int in range(entries.size()):
+			mm.set_instance_custom_data(rIdx, Color(0.0, 0.0, 0.0, 0.0))
 		var inst: MultiMeshInstance3D = MultiMeshInstance3D.new()
 		inst.name = "DynamicRails_%d" % cIdx
 		inst.multimesh = mm
@@ -1398,13 +1615,16 @@ func updateDynamicRails(time: float, beat: float) -> void:
 			var h: float = float(entry["h"])
 			if cIdx == 0:
 				var flip: float = smoothstep(tA - 1.45, tA - 0.90, time)
-				var foldAngle: float = (1.0 - flip) * (PI * 0.5)
-				var cAng: float = cos(foldAngle)
-				var sAng: float = sin(foldAngle)
-				var plateThick: Vector3 = dirOut * cAng - Vector3.UP * sAng
-				var plateUp: Vector3 = Vector3.UP * cAng + dirOut * sAng
-				var b0: Basis = Basis(plateThick * 0.18, plateUp * h, axisZ * segLen)
-				mm.set_instance_transform(idx, Transform3D(b0, basePos))
+				var lastFlip: float = float(entry.get("lastFlip", -1.0))
+				if absf(flip - lastFlip) > 0.0001:
+					entry["lastFlip"] = flip
+					var foldAngle: float = (1.0 - flip) * (PI * 0.5)
+					var cAng: float = cos(foldAngle)
+					var sAng: float = sin(foldAngle)
+					var plateThick: Vector3 = dirOut * cAng - Vector3.UP * sAng
+					var plateUp: Vector3 = Vector3.UP * cAng + dirOut * sAng
+					var b0: Basis = Basis(plateThick * 0.18, plateUp * h, axisZ * segLen)
+					mm.set_instance_transform(idx, Transform3D(b0, basePos))
 				var charge: float = 0.35 + 0.65 * smoothstep(0.0, 0.45, time - sw - maxf(0.0, tA - 1.0) * 0.34) if sw >= 0.0 else 0.35
 				var lockFlash: float = exp(-pow((time - (tA - 0.90)) / 0.14, 2.0)) * flip
 				var c0: Color = Color(0.10, 0.96, 0.82).lerp(Color(0.88, 1.0, 0.72), lockFlash * 0.72) * (charge + lockFlash * 0.45 + beat * 0.10)
@@ -2105,13 +2325,25 @@ func startChunk(t: float) -> void:
 		dropFaceStart = level.floorSurfaces.size()
 	if absf(t - 69.04) < 0.0001:
 		slitFaceStart = level.floorSurfaces.size()
-	meshTool = SurfaceTool.new()
-	meshTool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_mVerts.clear()
+	_mNorms.clear()
+	_mUv.clear()
+	_mUv2.clear()
+	_mCols.clear()
 
 func flushChunk() -> void:
 	if floorFaces.is_empty():
 		return
-	var rawMesh: ArrayMesh = meshTool.commit()
+	var rawMesh: ArrayMesh = ArrayMesh.new()
+	if not _mVerts.is_empty():
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = _mVerts
+		arrays[Mesh.ARRAY_NORMAL] = _mNorms
+		arrays[Mesh.ARRAY_TEX_UV] = _mUv
+		arrays[Mesh.ARRAY_TEX_UV2] = _mUv2
+		arrays[Mesh.ARRAY_COLOR] = _mCols
+		rawMesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var view: MeshInstance3D = MeshInstance3D.new()
 	view.name = "Field_%05d" % roundi(chunkStart * 100.0)
 	view.material_override = surface
@@ -2522,15 +2754,8 @@ func _computeVertexAttrs(point: Vector3, kind: float) -> void:
 	_vUv2 = Vector2(span, kind)
 	_vCol = Color(currentCard / 15.0, (_chunkBridgeCached + 1) * 0.25, colorB, colorA)
 
-func vertex(point: Vector3, kind: float) -> void:
-	_computeVertexAttrs(point, kind)
-	meshTool.set_uv(_vUv)
-	meshTool.set_uv2(_vUv2)
-	meshTool.set_color(_vCol)
-	meshTool.add_vertex(point)
-
 func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, kind: float) -> void:
-	meshTool.set_normal(Vector3.UP if kind == 0.0 else (Vector3.DOWN if kind == 6.0 else (c - a).cross(b - a).normalized()))
+	var n: Vector3 = Vector3.UP if kind == 0.0 else (Vector3.DOWN if kind == 6.0 else (c - a).cross(b - a).normalized())
 	_computeVertexAttrs(a, kind)
 	var aUv: Vector2 = _vUv; var aUv2: Vector2 = _vUv2; var aCol: Color = _vCol
 	_computeVertexAttrs(b, kind)
@@ -2539,12 +2764,22 @@ func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, kind: float) -> void:
 	var cUv: Vector2 = _vUv; var cUv2: Vector2 = _vUv2; var cCol: Color = _vCol
 	_computeVertexAttrs(d, kind)
 	var dUv: Vector2 = _vUv; var dUv2: Vector2 = _vUv2; var dCol: Color = _vCol
-	meshTool.set_uv(aUv); meshTool.set_uv2(aUv2); meshTool.set_color(aCol); meshTool.add_vertex(a)
-	meshTool.set_uv(bUv); meshTool.set_uv2(bUv2); meshTool.set_color(bCol); meshTool.add_vertex(b)
-	meshTool.set_uv(cUv); meshTool.set_uv2(cUv2); meshTool.set_color(cCol); meshTool.add_vertex(c)
-	meshTool.set_uv(aUv); meshTool.set_uv2(aUv2); meshTool.set_color(aCol); meshTool.add_vertex(a)
-	meshTool.set_uv(cUv); meshTool.set_uv2(cUv2); meshTool.set_color(cCol); meshTool.add_vertex(c)
-	meshTool.set_uv(dUv); meshTool.set_uv2(dUv2); meshTool.set_color(dCol); meshTool.add_vertex(d)
+	var baseIdx: int = _mVerts.size()
+	_mVerts.resize(baseIdx + 6)
+	_mNorms.resize(baseIdx + 6)
+	_mUv.resize(baseIdx + 6)
+	_mUv2.resize(baseIdx + 6)
+	_mCols.resize(baseIdx + 6)
+	_mVerts[baseIdx] = a; _mVerts[baseIdx + 1] = b; _mVerts[baseIdx + 2] = c
+	_mVerts[baseIdx + 3] = a; _mVerts[baseIdx + 4] = c; _mVerts[baseIdx + 5] = d
+	_mNorms[baseIdx] = n; _mNorms[baseIdx + 1] = n; _mNorms[baseIdx + 2] = n
+	_mNorms[baseIdx + 3] = n; _mNorms[baseIdx + 4] = n; _mNorms[baseIdx + 5] = n
+	_mUv[baseIdx] = aUv; _mUv[baseIdx + 1] = bUv; _mUv[baseIdx + 2] = cUv
+	_mUv[baseIdx + 3] = aUv; _mUv[baseIdx + 4] = cUv; _mUv[baseIdx + 5] = dUv
+	_mUv2[baseIdx] = aUv2; _mUv2[baseIdx + 1] = bUv2; _mUv2[baseIdx + 2] = cUv2
+	_mUv2[baseIdx + 3] = aUv2; _mUv2[baseIdx + 4] = cUv2; _mUv2[baseIdx + 5] = dUv2
+	_mCols[baseIdx] = aCol; _mCols[baseIdx + 1] = bCol; _mCols[baseIdx + 2] = cCol
+	_mCols[baseIdx + 3] = aCol; _mCols[baseIdx + 4] = cCol; _mCols[baseIdx + 5] = dCol
 	if kind == 0.0:
 		if b.distance_squared_to(c) > 0.000001:
 			floorFaces.append(a)
@@ -2996,106 +3231,7 @@ func walkDepth(t: float) -> float:
 func createFadedPillarShader() -> Shader:
 	if fadedPillarShader != null:
 		return fadedPillarShader
-	fadedPillarShader = Shader.new()
-	fadedPillarShader.code = """
-shader_type spatial;
-render_mode cull_back;
-
-uniform vec2 halfExtents = vec2(3.0, 1.3);
-uniform vec4 diagClip = vec4(0.0, 0.0, 0.0, 0.0);
-uniform float lockFlash = 0.0;
-uniform float passGlow = 0.0;
-uniform float execSurge = 0.0;
-uniform float beatPulse = 0.0;
-uniform float riseProg = 1.0;
-
-varying vec2 vUv;
-varying vec2 vUv2;
-varying vec3 vCol;
-varying vec3 vWorldNorm;
-
-void vertex() {
-	vUv = UV;
-	vUv2 = UV2;
-	vCol = COLOR.rgb;
-	vWorldNorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-}
-
-void fragment() {
-	float kind = vUv2.y;
-	vec3 cyanEdge = vec3(0.30, 0.90, 1.00);
-	vec3 iceLip = vec3(0.86, 0.98, 1.00);
-	vec3 execEdge = vec3(1.00, 0.28, 0.48);
-	vec3 execLip = vec3(1.00, 0.86, 0.92);
-	vec3 rimBase = mix(cyanEdge, execEdge, execSurge * 0.78);
-	vec3 rimBright = mix(iceLip, execLip, execSurge * 0.65);
-
-	if (kind < 0.5) {
-		float dRect = min(halfExtents.x - abs(vUv.x), halfExtents.y - abs(vUv.y));
-		float dEdge = diagClip.w > 0.5 ? min(dRect, max(dot(vUv, diagClip.xy) - diagClip.z, 0.0)) : dRect;
-		float outerRim = 1.0 - smoothstep(0.048, 0.088, dEdge);
-		float innerGlow = 1.0 - smoothstep(0.082, 0.26, dEdge);
-		float gridX = 1.0 - smoothstep(0.0, 0.026, abs(fract(vUv.x * 0.85 + 0.5) - 0.5));
-		float gridZ = 1.0 - smoothstep(0.0, 0.026, abs(fract(vUv.y * 0.85 + 0.5) - 0.5));
-		float grid = max(gridX, gridZ) * (1.0 - outerRim);
-		vec3 slate = vec3(0.042, 0.062, 0.124) + vec3(0.012, 0.024, 0.042) * grid;
-		slate = mix(slate, vec3(0.095, 0.044, 0.102), execSurge * 0.45);
-		vec3 topCol = mix(slate, rimBase * 0.48, innerGlow * 0.42);
-		topCol = mix(topCol, rimBright, outerRim);
-		ALBEDO = topCol;
-		ROUGHNESS = mix(0.40, 0.14, outerRim);
-		METALLIC = mix(0.26, 0.06, outerRim);
-		float glowBoost = 0.72 + lockFlash * 0.85 + passGlow * 0.36 + beatPulse * 0.14;
-		EMISSION = slate * (0.10 + passGlow * 0.08) + rimBase * innerGlow * (0.22 + lockFlash * 0.36 + passGlow * 0.16) + rimBright * outerRim * glowBoost;
-	} else if (kind < 1.5) {
-		float depth = max(0.0, vUv.y);
-		float dCorner = min(vUv.x, max(0.0, vUv2.x - vUv.x));
-		float frontZ = clamp(-vWorldNorm.z, 0.0, 1.0);
-		float leftX = clamp(-vWorldNorm.x, 0.0, 1.0);
-		float faceLit = 0.62 + frontZ * 0.38 - leftX * 0.34;
-		float depthFade = exp(-depth * 0.118);
-		float flute = smoothstep(0.86, 0.97, abs(sin(depth * 1.75))) * 0.050 * depthFade;
-		vec3 shaftTop = mix(vec3(0.024, 0.040, 0.092), vec3(0.092, 0.142, 0.252), clamp(faceLit, 0.0, 1.0));
-		shaftTop = mix(shaftTop, vec3(0.128, 0.052, 0.118), execSurge * 0.38);
-		vec3 abyssCol = vec3(0.006, 0.010, 0.026);
-		vec3 wallCol = mix(abyssCol, shaftTop, depthFade) + rimBase * flute * 0.42;
-		float topLip = 1.0 - smoothstep(0.042, 0.080, depth);
-		float collar = (1.0 - smoothstep(0.22, 0.31, depth)) * (0.72 + 0.28 * clamp(faceLit, 0.0, 1.0));
-		float collarStep = exp(-pow((depth - 0.28) / 0.026, 2.0)) * 0.44;
-		float cornerFade = 1.0 - smoothstep(1.5, 16.0, depth);
-		float cornerLine = (1.0 - smoothstep(0.024, 0.056, dCorner)) * cornerFade;
-		float highlight = max(collar, cornerLine * 0.85);
-		vec3 colOut = mix(wallCol, rimBase, highlight * 0.72);
-		colOut = mix(colOut, rimBright, topLip);
-		ALBEDO = colOut;
-		ROUGHNESS = mix(0.48, 0.16, max(topLip, collar * 0.7));
-		METALLIC = mix(0.22, 0.06, topLip);
-		float riseAmp = 0.72 + 0.28 * riseProg;
-		float flashAmp = 1.0 + lockFlash * 0.82 + passGlow * 0.32 + beatPulse * 0.12;
-		vec3 wallEmit = wallCol * 0.08 * depthFade;
-		wallEmit += rimBase * (collar * 0.62 + collarStep * 0.48 + cornerLine * 0.74) * riseAmp * flashAmp;
-		wallEmit += rimBright * topLip * (0.82 + lockFlash * 0.78 + passGlow * 0.30);
-		EMISSION = wallEmit;
-	} else if (kind < 2.5) {
-		vec3 keyBase = mix(vec3(0.030, 0.038, 0.066), vec3(0.056, 0.028, 0.054), execSurge * 0.55);
-		ALBEDO = keyBase;
-		ROUGHNESS = 0.34;
-		METALLIC = 0.18;
-		EMISSION = keyBase * (0.12 + execSurge * 0.18);
-	} else if (kind < 3.5) {
-		ALBEDO = vCol;
-		ROUGHNESS = 0.22;
-		METALLIC = 0.12;
-		EMISSION = vCol * (0.68 + execSurge * 0.88 + passGlow * 0.35 + beatPulse * 0.16);
-	} else {
-		vec3 glyph = mix(vec3(0.95, 0.98, 1.00), vec3(1.00, 0.88, 0.91), execSurge * 0.22);
-		ALBEDO = glyph;
-		ROUGHNESS = 0.14;
-		METALLIC = 0.04;
-		EMISSION = glyph * (1.18 + execSurge * 0.55 + passGlow * 0.38 + beatPulse * 0.14);
-	}
-}
-"""
+	fadedPillarShader = WEMShared.getSharedLitCullBackShader()
 	return fadedPillarShader
 
 func clipPillarPolygon2D(poly: PackedVector2Array, planeNormal: Vector2, planeOffset: float) -> PackedVector2Array:
@@ -3340,11 +3476,12 @@ func buildFadedPillars() -> void:
 		var mesh: ArrayMesh = buildFadedPillarMesh(poly, centerXZ, centroidXZ, hasDiagClip, diagNormal, diagWorldOffset, isStatic, k == 5)
 		var mat: ShaderMaterial = ShaderMaterial.new()
 		mat.shader = shader
-		mat.set_shader_parameter("halfExtents", halfExtents)
+		mat.set_shader_parameter(&"uMode", WEMShared.CULLBACK_FADED_PILLAR)
+		mat.set_shader_parameter(&"uHalfExtents", halfExtents)
 		if hasDiagClip:
-			mat.set_shader_parameter("diagClip", Vector4(diagNormal.x, diagNormal.y, diagWorldOffset - centerXZ.dot(diagNormal), 1.0))
+			mat.set_shader_parameter(&"uDiagClip", Vector4(diagNormal.x, diagNormal.y, diagWorldOffset - centerXZ.dot(diagNormal), 1.0))
 		else:
-			mat.set_shader_parameter("diagClip", Vector4(0.0, 0.0, 0.0, 0.0))
+			mat.set_shader_parameter(&"uDiagClip", Vector4(0.0, 0.0, 0.0, 0.0))
 		var view: MeshInstance3D = MeshInstance3D.new()
 		view.name = "FadedPillar_%02d" % k
 		view.mesh = mesh
@@ -3434,9 +3571,9 @@ func updateFadedPillars(time: float, beat: float) -> void:
 			execSurge = smoothstep(69.18, 69.42, time) * (1.0 - smoothstep(69.72, 70.18, time))
 		elif bool(entry["isExecPre"]):
 			execSurge = smoothstep(69.05, 69.30, time) * (1.0 - smoothstep(69.52, 69.85, time)) * 0.55
-		mat.set_shader_parameter("lockFlash", lockFlash)
-		mat.set_shader_parameter("passGlow", passGlow)
-		mat.set_shader_parameter("execSurge", execSurge)
-		mat.set_shader_parameter("beatPulse", beat)
-		mat.set_shader_parameter("riseProg", riseProg)
+		mat.set_shader_parameter(&"uLockFlash", lockFlash)
+		mat.set_shader_parameter(&"uPassGlow", passGlow)
+		mat.set_shader_parameter(&"uExecSurge", execSurge)
+		mat.set_shader_parameter(&"uBeatPulse", beat)
+		mat.set_shader_parameter(&"uRiseProg", riseProg)
 	fadedSettledSide = sideFaded

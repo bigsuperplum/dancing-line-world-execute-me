@@ -4,6 +4,7 @@ extends Node3D
 ## 开启动画严格对齐官方 #Template/[Scripts]/Trigger/Pyramid.gd（width=1.8m 单侧 / 3.6m 总门缝、duration=2.0s、TRANS_LINEAR 匀速平推展开、展开后保持常开），
 ## 内部保持官方干净深色通廊（无金色光柱、无光环、无中轴光球），兼容 LevelUI 结算、Demo 拖动与重试恢复。
 const HALF_PYRAMID: ArrayMesh = preload("res://#Template/[Resources]/Models/HalfPyramid.obj")
+const WEMShared = preload("res://Levels/WorldExecuteMe/SharedShaders.gd")
 const MODEL_HEIGHT: float = 60.02878
 const PYRAMID_SCALE: float = 0.16
 const PYRAMID_HEIGHT: float = MODEL_HEIGHT * PYRAMID_SCALE
@@ -86,91 +87,14 @@ func build(ownerLevel: Node3D) -> void:
 	resetFinish()
 	LevelManager.add_revive_listener(onRevive)
 
-static var sharedPyramidObsidianShader: Shader = null
-
 func createPyramidObsidianMaterial(isViewerRight: bool) -> ShaderMaterial:
-	if sharedPyramidObsidianShader == null:
-		sharedPyramidObsidianShader = Shader.new()
-		sharedPyramidObsidianShader.code = """
-shader_type spatial;
-render_mode cull_back;
-
-uniform float u_song_time = 0.0;
-uniform float u_chasm_open = 0.0;
-uniform float u_charge = 1.0;
-uniform float u_is_viewer_right = 0.0;
-
-varying vec3 v_local_pos;
-varying vec3 v_local_normal;
-
-float sdSegment(vec2 p, vec2 a, vec2 b) {
-	vec2 pa = p - a;
-	vec2 ba = b - a;
-	float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
-	return length(pa - ba * h);
-}
-
-void vertex() {
-	v_local_pos = VERTEX;
-	v_local_normal = normalize(NORMAL);
-}
-
-void fragment() {
-	vec3 lp = v_local_pos;
-	vec3 ln = normalize(v_local_normal);
-	float aa = max(length(fwidth(lp)), 0.015);
-
-	// Deep obsidian-violet pyramid face matching Ch.08C terminal aesthetic;
-	// inner vertical cut walls stay dark and clean (no gold glare or flat-wall bloom).
-	vec3 obsBase = vec3(0.022, 0.020, 0.044);
-	vec3 cyanWire = vec3(0.14, 0.84, 0.94);
-
-	float isCutFace = step(0.85, abs(ln.x));
-	float dBase = abs(lp.y);
-	float dSeam = abs(lp.x);
-	float dSideHip = abs(lp.z);
-	float dCutSlant = abs(lp.y + abs(lp.z) - 9.6046) * 0.7071;
-	float dOuterEdge = min(dBase, min(dSeam, dSideHip));
-	float dInnerEdge = min(dBase, dCutSlant);
-	float dEdge = mix(dOuterEdge, dInnerEdge, isCutFace);
-
-	float wire = 1.0 - smoothstep(0.052, 0.125 + aa, dEdge);
-	float innerRule = (1.0 - smoothstep(0.02, 0.070 + aa, abs(dOuterEdge - 0.34))) * (1.0 - isCutFace);
-	float scan = (1.0 - smoothstep(0.015, 0.055 + aa, abs(fract(lp.y * 0.65) - 0.5))) * (1.0 - isCutFace * 0.75);
-
-	vec3 col = mix(obsBase, obsBase * 0.62, isCutFace) + vec3(0.008, 0.012, 0.024) * scan;
-	float pulse = 0.78 + 0.22 * sin(u_song_time * 3.4);
-	float edgeGain = mix(1.08, 0.42, isCutFace);
-	vec3 em = cyanWire * (wire * edgeGain * pulse + innerRule * 0.16);
-
-	// Etch glowing ">_" terminal prompt onto the viewer-right front-facing slant face (ln.z < -0.45)
-	if (u_is_viewer_right > 0.5 && isCutFace < 0.5 && ln.z < -0.45 && lp.y > 0.8 && lp.y < 6.4 && lp.x < -0.4) {
-		vec2 gp = vec2((-lp.x - 2.65) / 1.38, (lp.y - 2.95) / 1.38);
-		float dGtTop = sdSegment(gp, vec2(-0.82, 0.40), vec2(-0.14, 0.0));
-		float dGtBot = sdSegment(gp, vec2(-0.82, -0.40), vec2(-0.14, 0.0));
-		float dGt = min(dGtTop, dGtBot);
-		float dUs = sdSegment(gp, vec2(0.08, -0.40), vec2(0.86, -0.40));
-		float gtMask = 1.0 - smoothstep(0.055, 0.115 + aa * 0.35, dGt);
-		float blink = 0.35 + 0.65 * smoothstep(-0.15, 0.15, sin(u_song_time * 4.8));
-		float usMask = (1.0 - smoothstep(0.055, 0.115 + aa * 0.35, dUs)) * mix(blink, 1.0, smoothstep(0.15, 0.65, u_chasm_open));
-		float glyphGlow = max(gtMask, usMask);
-		float halo = exp(-min(dGt, dUs) * 3.8) * 0.24;
-		vec3 promptCol = mix(cyanWire, vec3(0.78, 0.98, 1.0), 0.35);
-		em += promptCol * (glyphGlow * 1.40 + halo) * (1.0 - u_chasm_open * 0.18);
-	}
-
-	ALBEDO = col;
-	EMISSION = em * clamp(u_charge, 0.0, 1.0);
-	ROUGHNESS = mix(mix(0.46, 0.66, isCutFace), 0.26, wire);
-	METALLIC = mix(mix(0.28, 0.12, isCutFace), 0.46, wire);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sharedPyramidObsidianShader
-	mat.set_shader_parameter(&"u_song_time", 0.0)
-	mat.set_shader_parameter(&"u_chasm_open", 0.0)
-	mat.set_shader_parameter(&"u_charge", 1.0)
-	mat.set_shader_parameter(&"u_is_viewer_right", 1.0 if isViewerRight else 0.0)
+	mat.shader = WEMShared.getSharedLitCullBackShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.CULLBACK_PYRAMID_OBSIDIAN)
+	mat.set_shader_parameter(&"uSongTime", 0.0)
+	mat.set_shader_parameter(&"uChasmOpen", 0.0)
+	mat.set_shader_parameter(&"uCharge", 1.0)
+	mat.set_shader_parameter(&"uIsViewerRight", 1.0 if isViewerRight else 0.0)
 	pyramidShaderMats.append(mat)
 	return mat
 
@@ -205,33 +129,10 @@ func buildConcentricArcWalls() -> void:
 			emitWallQuad(st, p0In, p1In, p1Top, p0Top, nFront, baseTint.darkened(0.20), baseTint.lightened(0.08))
 			emitWallQuad(st, p0Top, p1Top, p1OutTop, p0OutTop, Vector3.UP, rimCol, rimCol)
 	var mesh: ArrayMesh = st.commit()
-	var wallShader: Shader = Shader.new()
-	wallShader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform float u_power = 1.0;
-
-varying vec3 v_col;
-varying float v_is_rim;
-
-void vertex() {
-	v_col = COLOR.rgb;
-	v_is_rim = step(0.75, NORMAL.y);
-}
-
-void fragment() {
-	vec3 obs = v_col * mix(0.18, 0.55, u_power);
-	vec3 rimCyan = vec3(0.16, 0.80, 0.92);
-	ALBEDO = mix(obs, rimCyan * (0.55 * u_power), v_is_rim);
-	ROUGHNESS = mix(0.68, 0.28, v_is_rim);
-	METALLIC = mix(0.20, 0.45, v_is_rim);
-	EMISSION = rimCyan * (v_is_rim * 0.46 * u_power);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = wallShader
-	mat.set_shader_parameter(&"u_power", 1.0)
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_ARC_WALLS)
+	mat.set_shader_parameter(&"uPower", 1.0)
 	arcWallsMaterial = mat
 	arcWallsView = MeshInstance3D.new()
 	arcWallsView.name = "PyramidConcentricArcWalls"
@@ -402,10 +303,10 @@ func resetFinish() -> void:
 	updateStandby(0.0)
 	for mat: ShaderMaterial in pyramidShaderMats:
 		if is_instance_valid(mat):
-			mat.set_shader_parameter(&"u_chasm_open", 0.0)
-			mat.set_shader_parameter(&"u_charge", 1.0)
+			mat.set_shader_parameter(&"uChasmOpen", 0.0)
+			mat.set_shader_parameter(&"uCharge", 1.0)
 	if is_instance_valid(arcWallsMaterial):
-		arcWallsMaterial.set_shader_parameter(&"u_power", 1.0)
+		arcWallsMaterial.set_shader_parameter(&"uPower", 1.0)
 	if is_instance_valid(leftHalf):
 		leftHalf.position.x = -CLOSED_GAP * 0.5
 	if is_instance_valid(rightHalf):
@@ -443,7 +344,7 @@ func updateIdle(animTime: float = -1.0) -> void:
 	var t: float = evalAnimTime(animTime)
 	for pMat: ShaderMaterial in pyramidShaderMats:
 		if is_instance_valid(pMat):
-			pMat.set_shader_parameter(&"u_song_time", t)
+			pMat.set_shader_parameter(&"uSongTime", t)
 
 func evalOpenProgress(effectiveTime: float, totalDuration: float) -> float:
 	var openStart: float = totalDuration - OPEN_LEAD
@@ -502,10 +403,10 @@ func updateDoorState(delta: float, overrideSongTime: float = -1.0) -> void:
 
 	for pMat: ShaderMaterial in pyramidShaderMats:
 		if is_instance_valid(pMat):
-			pMat.set_shader_parameter(&"u_chasm_open", approachProgress)
-			pMat.set_shader_parameter(&"u_charge", 1.0 - powerDown * 0.85)
+			pMat.set_shader_parameter(&"uChasmOpen", approachProgress)
+			pMat.set_shader_parameter(&"uCharge", 1.0 - powerDown * 0.85)
 	if is_instance_valid(arcWallsMaterial):
-		arcWallsMaterial.set_shader_parameter(&"u_power", 1.0 - powerDown)
+		arcWallsMaterial.set_shader_parameter(&"uPower", 1.0 - powerDown)
 
 	var gap: float = lerpf(CLOSED_GAP, OPEN_GAP, approachProgress)
 	if is_instance_valid(leftHalf):

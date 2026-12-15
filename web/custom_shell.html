@@ -130,8 +130,8 @@
 					if (hasForcedDpr) {
 						effectiveDpr = Math.min(nativeDpr, dprParam);
 					} else {
-						const maxPixels = isMobile ? 1000000 : 4800000;
-						const maxDim = isMobile ? 1600 : 2880;
+						const maxPixels = isMobile ? 520000 : 4800000;
+						const maxDim = isMobile ? 1120 : 2880;
 						const dprByPixels = Math.sqrt(maxPixels / (cssW * cssH));
 						const dprByDim = maxDim / Math.max(cssW, cssH);
 						effectiveDpr = Math.max(0.5, Math.min(nativeDpr, dprByPixels, dprByDim));

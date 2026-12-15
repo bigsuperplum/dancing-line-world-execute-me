@@ -78,6 +78,33 @@ var eraseCutNodes: Array[Dictionary] = []
 var crown1TerraceWorldPos: Vector3 = Vector3.ZERO
 var _buildStep: int = 0
 var _buildDone: bool = false
+var _switchArmState: int = -1
+var _hoopData: Array[Dictionary] = []
+var _clockStates: PackedInt32Array = PackedInt32Array([-1, -1])
+var _weldVis: int = -1
+var _cliffLipState: int = -1
+var _cliffLipDrop: float = NAN
+var _poolState: int = -1
+var _litKeyVis: PackedByteArray = PackedByteArray()
+var _lanes5BaseY: float = 0.0
+var _lanes5State: int = -1
+var _cageAt70Y: float = 0.0
+var _cageStates: PackedInt32Array = PackedInt32Array([-1, -1, -1, -1])
+var _crownBasePos: Vector3 = Vector3.ZERO
+var _crownState: int = -1
+var _compHaloVis: int = -1
+var _chairBaseY: float = 0.0
+var _cursorDefaultPos: Vector3 = Vector3.ZERO
+var _cursorVis: int = -1
+var _cursorAtDefault: bool = false
+var _panelsForTextStates: PackedInt32Array = PackedInt32Array()
+var _heartState: int = -1
+var _heartCrackVis: int = -1
+var _bitsStates: PackedInt32Array = PackedInt32Array([-1, -1])
+var _lockState: int = -1
+var _crashCableState: int = -1
+var _crashReelState: int = -1
+var _crashMagState: int = -1
 
 func beginBuild(_level: Node3D, ownerRoad: Node3D) -> void:
 	name = "TimeChamber"
@@ -85,6 +112,28 @@ func beginBuild(_level: Node3D, ownerRoad: Node3D) -> void:
 	basis = FRAME
 	_buildStep = 0
 	_buildDone = false
+	_switchArmState = -1
+	_hoopData.clear()
+	_clockStates = PackedInt32Array([-1, -1])
+	_weldVis = -1
+	_cliffLipState = -1
+	_cliffLipDrop = NAN
+	_poolState = -1
+	_litKeyVis = PackedByteArray()
+	_lanes5State = -1
+	_cageStates = PackedInt32Array([-1, -1, -1, -1])
+	_crownState = -1
+	_compHaloVis = -1
+	_cursorVis = -1
+	_cursorAtDefault = false
+	_panelsForTextStates = PackedInt32Array()
+	_heartState = -1
+	_heartCrackVis = -1
+	_bitsStates = PackedInt32Array([-1, -1])
+	_lockState = -1
+	_crashCableState = -1
+	_crashReelState = -1
+	_crashMagState = -1
 	solid = StandardMaterial3D.new()
 	solid.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	solid.vertex_color_use_as_albedo = true
@@ -142,14 +191,17 @@ func group(parent: Node3D, title: String, point: Vector3 = Vector3.ZERO) -> Node
 
 func section(title: String, start: float, end: float) -> void:
 	root = group(self, title)
-	cuts.append({"node": root, "from": start, "until": end})
+	cuts.append({"node": root, "from": start, "until": end, "vis": -1})
 
 func showMesh(parent: Node3D, title: String, batch: Relief, point: Vector3 = Vector3.ZERO, glass: bool = false) -> MeshInstance3D:
 	var view: MeshInstance3D = MeshInstance3D.new()
 	view.name = title
+	view.mesh = batch.finish()
 	if parent is StaticBody3D and parent.get_parent() == road:
 		view.visibility_range_end = 76.0
-	view.mesh = batch.finish()
+	else:
+		var halfSpan: float = view.mesh.get_aabb().size.length() * 0.5 if view.mesh != null else 0.0
+		view.visibility_range_end = 92.0 + halfSpan
 	view.material_override = window if glass else solid
 	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(view)
@@ -215,20 +267,34 @@ func registerPolarityCarrier(pivot: Node3D, t: float, side: int, radius: float, 
 	var roadSpeed: float = maxf(1.0, float(road.speed))
 	var dtFoot: float = (radius + 0.25) / roadSpeed
 	var samples: Array[Vector3] = []
+	var maxS: float = -INF
+	var restOuter: float = -INF
 	for k: float in [-1.0, -0.66, -0.33, 0.0, 0.33, 0.66, 1.0]:
 		var s: float = t + k * dtFoot
 		var edgeX: float = edge(s, side).x
 		var chordR: float = radius * sqrt(maxf(0.0, 1.0 - k * k * 0.80))
 		samples.append(Vector3(s, edgeX, chordR))
+		maxS = maxf(maxS, s)
+		restOuter = maxf(restOuter, edgeX * float(side) + 0.32 + chordR + clearance)
 	polarityCarriers.append({
 		"node": pivot,
 		"side": side,
 		"clearance": clearance,
 		"samples": samples,
+		"restX": restOuter * float(side),
+		"activeEnd": maxS - 0.28,
+		"settled": false,
 	})
 
 func updatePolarityCarriers(time: float) -> void:
 	for entry: Dictionary in polarityCarriers:
+		var activeEnd: float = float(entry["activeEnd"])
+		if time >= activeEnd:
+			if not bool(entry["settled"]):
+				(entry["node"] as Node3D).position.x = float(entry["restX"])
+				entry["settled"] = true
+			continue
+		entry["settled"] = false
 		var pivot: Node3D = entry["node"] as Node3D
 		var side: int = int(entry["side"])
 		var clearance: float = float(entry["clearance"])
@@ -291,6 +357,7 @@ func makeCurrent() -> void:
 		arc(ring, Vector3.ZERO, radius + 0.36, -0.19, PI + 0.19, 0.055, TEAL if i != 1 else GOLD, 36)
 		showMesh(loop, "OpenArc", ring)
 		var spin: Node3D = group(loop, "EightTicks")
+		var ticks: Array[Node3D] = []
 		for n: int in range(8):
 			var mark: Relief = Relief.new()
 			var length: float = 1.14 if n == 0 else 0.73
@@ -298,9 +365,24 @@ func makeCurrent() -> void:
 			mark.block(X * (radius + length * 0.5), Vector3(0.28, 0.30, 0.28), tone)
 			if n == 0:
 				arc(mark, Vector3.ZERO, radius - 0.30, 0.02, 0.48, 0.12, PAPER, 6)
-			showMesh(spin, "Scale%d" % n, mark)
+			ticks.append(showMesh(spin, "Scale%d" % n, mark))
 		hoops.append(loop)
 		spinners.append(spin)
+		_hoopData.append({
+			"loop": loop,
+			"spin": spin,
+			"openArc": loop.get_child(0) as Node3D,
+			"ticks": ticks,
+			"basePos": center + U * 2.0,
+			"t": t,
+			"start": 49.72 + i * 0.29,
+			"lightStart": 48.20 + i * 0.27,
+			"lightEnd": 48.86 + i * 0.25,
+			"hideAt": 51.94 if i == 1 else t + 0.56,
+			"rotY0": -0.06 if i == 0 else 0.10,
+			"state": -1,
+			"bound": false,
+		})
 
 func current(time: float) -> void:
 	if time < 50.55:
@@ -309,31 +391,91 @@ func current(time: float) -> void:
 			var signX: float = 1.0 if i % 2 == 0 else -1.0
 			var pulse: float = cos((time - 44.61) * 13.6) * signX
 			polarity[i].scale = Vector3.ONE * (0.70 + 0.30 * pulse) * (1.0 - 0.99 * smoothstep(47.15, 47.78, time))
-		switchArm.rotation.y = PI * smoothstep(46.96, 47.21, time)
+		if time <= 46.96:
+			if _switchArmState != 0:
+				switchArm.rotation.y = 0.0
+				_switchArmState = 0
+		elif time >= 47.21:
+			if _switchArmState != 2:
+				switchArm.rotation.y = PI
+				_switchArmState = 2
+		else:
+			switchArm.rotation.y = PI * smoothstep(46.96, 47.21, time)
+			_switchArmState = 1
 	if time < 47.42:
 		return
-	for i: int in range(3):
-		var loop: Node3D = hoops[i]
-		var spin: Node3D = spinners[i]
-		var start: float = 49.72 + i * 0.29
-		var t: float = [50.10, 50.65, 51.20][i]
-		var light: float = smoothstep(48.20 + i * 0.27, 48.86 + i * 0.25, time)
+	for i: int in range(_hoopData.size()):
+		var hd: Dictionary = _hoopData[i]
+		var loop: Node3D = hd["loop"] as Node3D
+		var hideAt: float = float(hd["hideAt"])
+		var prevState: int = int(hd["state"])
+		if time >= hideAt:
+			if prevState != 0:
+				loop.visible = false
+				hd["state"] = 0
+			continue
+		var lightStart: float = float(hd["lightStart"])
+		var basePos: Vector3 = hd["basePos"] as Vector3
+		var rotY0: float = float(hd["rotY0"])
+		var spin: Node3D = hd["spin"] as Node3D
+		var openArc: Node3D = hd["openArc"] as Node3D
+		var ticks: Array = hd["ticks"] as Array
+		if time <= lightStart:
+			if prevState != 2:
+				loop.position = basePos
+				loop.scale = Vector3.ONE
+				loop.rotation.y = rotY0
+				loop.visible = true
+				openArc.visible = false
+				spin.position = direction(0.0) * 0.37 if i == 2 else Vector3.ZERO
+				for n: int in range(8):
+					(ticks[n] as Node3D).visible = false
+				hd["state"] = 2
+				hd["bound"] = false
+			continue
+		var start: float = float(hd["start"])
+		var t: float = float(hd["t"])
+		var light: float = smoothstep(lightStart, float(hd["lightEnd"]), time)
 		var angle: float = (1.0 if i != 1 else -1.0) * (2.88 + 0.39 * i) * clampf(time - start, 0.0, 51.49 - start)
 		var bind: float = smoothstep(50.91, 51.86, time) if i == 1 else 0.0
-		loop.position = (at(t) + U * 2.0).lerp(binding, bind)
-		loop.position.y += sin(PI * bind) * 2.1
-		loop.scale = Vector3.ONE * lerpf(1.0, 0.082, bind)
-		loop.rotation.y = (-0.06 if i == 0 else 0.10) + bind * 1.43
-		loop.visible = time < (51.94 if i == 1 else t + 0.56)
+		if prevState != 1:
+			loop.visible = true
+			if i != 1:
+				loop.position = basePos
+				loop.scale = Vector3.ONE
+				loop.rotation.y = rotY0
+			if i != 2:
+				spin.position = Vector3.ZERO
+		if i == 1:
+			if time > 50.91:
+				var lPos: Vector3 = basePos.lerp(binding, bind)
+				lPos.y += sin(PI * bind) * 2.1
+				loop.position = lPos
+				loop.scale = Vector3.ONE * lerpf(1.0, 0.082, bind)
+				loop.rotation.y = rotY0 + bind * 1.43
+				hd["bound"] = true
+			elif prevState != 1 or bool(hd["bound"]):
+				loop.position = basePos
+				loop.scale = Vector3.ONE
+				loop.rotation.y = rotY0
+				hd["bound"] = false
 		var ease: float = smoothstep(t + 0.10, t + 0.55, time) if i != 1 else bind
-		loop.get_child(0).visible = light > 0.58 and (ease < 0.93 or i == 1)
-		spin.position = direction(angle) * 0.37 if i == 2 else Vector3.ZERO
+		var arcVis: bool = light > 0.58 and (ease < 0.93 or i == 1)
+		if openArc.visible != arcVis:
+			openArc.visible = arcVis
+		if i == 2:
+			spin.position = direction(angle) * 0.37
+		var tickScaleY: float = maxf(0.05, 1.0 - ease)
 		for n: int in range(8):
-			var tick: Node3D = spin.get_child(n)
+			var tick: Node3D = ticks[n] as Node3D
 			var phase: float = TAU * n / 8.0 + angle
-			tick.rotation.z = phase
-			tick.visible = sin(phase) > -0.28 and light > (n+1)*0.105
-			tick.scale.y = maxf(0.05, 1.0 - ease)
+			var tVis: bool = sin(phase) > -0.28 and light > (n + 1) * 0.105
+			if tick.visible != tVis:
+				tick.visible = tVis
+			if tVis:
+				tick.rotation.z = phase
+				tick.scale.y = tickScaleY
+		hd["state"] = 1
 
 func makeDials() -> void:
 	section("ReverseCentury", 49.9, 58.52)
@@ -427,82 +569,163 @@ func makeDials() -> void:
 			pediment.panel(a,tip,Vector3(0,1.77,0),Vector3(-2.73,0.32,0),STONE)
 			pediment.panel(b1,tip,Vector3(0,1.77,0),Vector3(2.73,0.32,0),STONE)
 		var crownRoof: Node3D = showMesh(storeys,"Pediment",pediment,U*h)
-		towers.append({"floors":bands,"walls":walls,"columns":columns,"spine":spine,"stones":rubble,"beam":roofBeam,"roof":crownRoof,"shaft":storeys,"node":tower,"waveRing":waveRing,"antenna":antenna,"height":h})
+		towers.append({"floors":bands,"walls":walls,"columns":columns,"spine":spine,"stones":rubble,"beam":roofBeam,"roof":crownRoof,"shaft":storeys,"node":tower,"waveRing":waveRing,"antenna":antenna,"height":h,"morphState":-1,"nodeVis":-1,"antState":-1})
 
 func dials(time: float) -> void:
 	for i: int in range(2):
 		var t: float = 53.722 + i
-		clocks[i].rotation.z = clampf(time-t,-0.92,1.45) * (-1.86 if time < t else 7.42)
+		var dt: float = time - t
+		if dt <= -0.92:
+			if _clockStates[i] != 0:
+				clocks[i].rotation.z = -0.92 * -1.86
+				_clockStates[i] = 0
+		elif dt >= 1.45:
+			if _clockStates[i] != 2:
+				clocks[i].rotation.z = 1.45 * 7.42
+				_clockStates[i] = 2
+		else:
+			clocks[i].rotation.z = dt * (-1.86 if dt < 0.0 else 7.42)
+			_clockStates[i] = 1
 	# Unified BC transformation in unison with all on-road buildings right on "B C" (54.52..55.28s, zero tower stagger).
 	var mU: float = clampf((time - 54.52) / 0.76, 0.0, 1.0)
-	var change: float = smoothstep(0.14, 0.80, mU)
-	var pedU: float = smoothstep(0.54, 0.98, mU)
+	var targetMorphState: int = 0 if mU <= 0.0 else (2 if mU >= 1.0 else 1)
+	var change: float = 0.0 if targetMorphState == 0 else (1.0 if targetMorphState == 2 else smoothstep(0.14, 0.80, mU))
+	var pedU: float = 0.0 if targetMorphState == 0 else (1.0 if targetMorphState == 2 else smoothstep(0.54, 0.98, mU))
 	var ringU: float = clampf(mU / 0.74, 0.0, 1.0)
-	var antOut: float = smoothstep(0.0, 0.34, mU)
+	var antOut: float = 0.0 if targetMorphState == 0 else (1.0 if targetMorphState == 2 else smoothstep(0.0, 0.34, mU))
 	for i: int in range(towers.size()):
 		var d: Dictionary = towers[i]
 		var h: float = float(d["height"])
-		var shaft: Node3D = d.shaft
-		shaft.scale.y = 1.0 - change * 0.27
-		d.spine.scale.x = 1.0 - change * 0.66
-		d.beam.scale.x = 0.92 + 0.08 * change
-		d.roof.visible = pedU > 0.01
-		if d.roof.visible:
-			var pedBounce: float = 1.0 + 0.065 * sin(PI * clampf((pedU - 0.68) / 0.32, 0.0, 1.0))
-			d.roof.scale.y = maxf(0.001, pedU * pedBounce)
-		d.node.visible = time < 56.65 + i * 0.41
-		var waveRing: Node3D = d["waveRing"] as Node3D
-		waveRing.visible = mU > 0.008 and mU < 0.74 and d.node.visible
-		if waveRing.visible:
-			var rGlow: float = sin(PI * ringU)
-			waveRing.position.y = lerpf(h + 0.35, 0.25, smoothstep(0.0, 1.0, ringU))
-			waveRing.scale = Vector3(0.95 + 0.28 * rGlow, 0.7 + 1.2 * rGlow, 0.95 + 0.28 * rGlow)
-			waveRing.rotation.y = -ringU * TAU * 0.75
+		var nodeVis: bool = time < 56.65 + i * 0.41
+		var nodeVisInt: int = 1 if nodeVis else 0
+		if int(d["nodeVis"]) != nodeVisInt:
+			d.node.visible = nodeVis
+			d["nodeVis"] = nodeVisInt
+		if not nodeVis:
+			if int(d["antState"]) != 0:
+				(d["antenna"] as Node3D).visible = false
+				d["antState"] = 0
+			continue
+		if targetMorphState == 1 or int(d["morphState"]) != targetMorphState:
+			var shaft: Node3D = d.shaft
+			shaft.scale.y = 1.0 - change * 0.27
+			d.spine.scale.x = 1.0 - change * 0.66
+			d.beam.scale.x = 0.92 + 0.08 * change
+			var roofVis: bool = pedU > 0.01
+			if d.roof.visible != roofVis:
+				d.roof.visible = roofVis
+			if roofVis:
+				var pedBounce: float = 1.0 + 0.065 * sin(PI * clampf((pedU - 0.68) / 0.32, 0.0, 1.0))
+				d.roof.scale.y = maxf(0.001, pedU * pedBounce)
+			var waveRing: Node3D = d["waveRing"] as Node3D
+			var wantWave: bool = mU > 0.008 and mU < 0.74
+			if waveRing.visible != wantWave:
+				waveRing.visible = wantWave
+			if wantWave:
+				var rGlow: float = sin(PI * ringU)
+				waveRing.position.y = lerpf(h + 0.35, 0.25, smoothstep(0.0, 1.0, ringU))
+				waveRing.scale = Vector3(0.95 + 0.28 * rGlow, 0.7 + 1.2 * rGlow, 0.95 + 0.28 * rGlow)
+				waveRing.rotation.y = -ringU * TAU * 0.75
+			var floors: int = d.walls.size()
+			for j: int in range(floors):
+				var f: float = float(floors - j - 1) / float(floors)
+				var curtain: float = smoothstep(0.02 + f * 0.24, 0.42 + f * 0.24, mU)
+				var collapse: float = smoothstep(0.16 + (1.0 - f) * 0.14, 0.64 + (1.0 - f) * 0.14, mU)
+				var wall: Node3D = d.walls[j]
+				var wVis: bool = curtain < 0.99
+				if wall.visible != wVis:
+					wall.visible = wVis
+				if wVis:
+					wall.scale = Vector3.ONE * maxf(0.001, 1.0 - curtain)
+					wall.position.y = curtain * 0.92
+					wall.rotation.y = (1.0 if j % 2 == 0 else -1.0) * curtain * 0.28
+				var col: Node3D = d.columns[j]
+				var cVis: bool = collapse > 0.015
+				if col.visible != cVis:
+					col.visible = cVis
+				if cVis:
+					col.scale.y = maxf(0.04, collapse)
+				var fl: Node3D = d.floors[j]
+				var fVis: bool = collapse < 0.96
+				if fl.visible != fVis:
+					fl.visible = fVis
+				if fVis:
+					var fs: float = 1.0 - 0.95 * collapse
+					fl.scale = Vector3(fs, 1.0, fs)
+			for j: int in range(d.stones.size()):
+				var stone: Node3D = d.stones[j]
+				var rise: float = smoothstep(0.12 + 0.06 * float(j), 0.76 + 0.05 * float(j), mU)
+				var sVis: bool = rise > 0.01
+				if stone.visible != sVis:
+					stone.visible = sVis
+				if sVis:
+					stone.position = Vector3(-1.79, 0, 1.65) + Vector3(-2.5 - j * 0.42, -4.2 - j * 2.6, 1.9) * (1.0 - rise)
+					stone.rotation.z = (1.0 - rise) * (2.33 + 1.1 * j)
+			d["morphState"] = targetMorphState
 		var antenna: Node3D = d["antenna"] as Node3D
-		antenna.visible = antOut < 0.98 and d.node.visible
-		if antenna.visible:
+		var antVis: bool = antOut < 0.98
+		var prevAnt: int = int(d["antState"])
+		if not antVis:
+			if prevAnt != 0:
+				antenna.visible = false
+				d["antState"] = 0
+		elif targetMorphState == 0:
+			if prevAnt != 2:
+				antenna.visible = true
+				antenna.position.y = h + 0.28
+				antenna.scale = Vector3.ONE
+				d["antState"] = 2
+			antenna.rotation.y = time * (1.8 + 0.3 * float(i))
+		else:
+			if prevAnt != 1:
+				antenna.visible = true
+				d["antState"] = 1
 			antenna.position.y = h + 0.28 - antOut * 0.95
 			antenna.rotation.y = time * (1.8 + 0.3 * float(i)) - antOut * 3.5
 			antenna.scale = Vector3.ONE * maxf(0.01, 1.0 - antOut)
-		var floors: int = d.walls.size()
-		for j: int in range(floors):
-			var f: float = float(floors - j - 1) / float(floors)
-			var curtain: float = smoothstep(0.02 + f * 0.24, 0.42 + f * 0.24, mU)
-			var collapse: float = smoothstep(0.16 + (1.0 - f) * 0.14, 0.64 + (1.0 - f) * 0.14, mU)
-			var wall: Node3D = d.walls[j]
-			wall.scale = Vector3.ONE * maxf(0.001, 1.0 - curtain)
-			wall.position.y = curtain * 0.92
-			wall.rotation.y = (1.0 if j % 2 == 0 else -1.0) * curtain * 0.28
-			wall.visible = curtain < 0.99
-			d.columns[j].visible = collapse > 0.015
-			if d.columns[j].visible:
-				d.columns[j].scale.y = maxf(0.04, collapse)
-			d.floors[j].scale = Vector3(1.0 - 0.95 * collapse, 1.0, 1.0 - 0.95 * collapse)
-			d.floors[j].visible = collapse < 0.96
-		for j: int in range(d.stones.size()):
-			var stone: Node3D = d.stones[j]
-			var rise: float = smoothstep(0.12 + 0.06 * float(j), 0.76 + 0.05 * float(j), mU)
-			stone.visible = rise > 0.01
-			if stone.visible:
-				stone.position = Vector3(-1.79,0,1.65) + Vector3(-2.5 - j * 0.42, -4.2 - j * 2.6, 1.9) * (1.0 - rise)
-				stone.rotation.z = (1.0 - rise) * (2.33 + 1.1*j)
 	updateFlipParapets(time)
 
 func updateFlipParapets(time: float) -> void:
 	for fp: Dictionary in flipParapets:
-		var adNode: Node3D = fp["ad"] as Node3D
-		var bcNode: Node3D = fp["bc"] as Node3D
 		var fStart: float = float(fp["flipStart"])
 		var fEnd: float = float(fp["flipEnd"])
+		var prevState: int = int(fp["state"])
+		if time <= fStart + 0.02:
+			if prevState == 0:
+				continue
+			var adNode0: Node3D = fp["ad"] as Node3D
+			var bcNode0: Node3D = fp["bc"] as Node3D
+			adNode0.visible = true
+			adNode0.scale = Vector3.ONE
+			bcNode0.visible = false
+			fp["state"] = 0
+			continue
+		if time >= fEnd + 0.24:
+			if prevState == 2:
+				continue
+			var adNode2: Node3D = fp["ad"] as Node3D
+			var bcNode2: Node3D = fp["bc"] as Node3D
+			adNode2.visible = false
+			bcNode2.visible = true
+			bcNode2.scale = Vector3.ONE
+			fp["state"] = 2
+			continue
+		var adNode: Node3D = fp["ad"] as Node3D
+		var bcNode: Node3D = fp["bc"] as Node3D
 		var adFade: float = 1.0 - smoothstep(fStart + 0.02, fStart + 0.14, time)
-		adNode.visible = adFade > 0.01
-		if adNode.visible:
+		var adVis: bool = adFade > 0.01
+		if adNode.visible != adVis:
+			adNode.visible = adVis
+		if adVis:
 			adNode.scale = Vector3(1.0, maxf(0.01, adFade), 1.0)
 		var bcRise: float = smoothstep(fEnd - 0.10, fEnd + 0.24, time)
-		bcNode.visible = bcRise > 0.01
-		if bcNode.visible:
+		var bcVis: bool = bcRise > 0.01
+		if bcNode.visible != bcVis:
+			bcNode.visible = bcVis
+		if bcVis:
 			var bounce: float = 1.0 + 0.08 * sin(PI * clampf((bcRise - 0.64) / 0.36, 0.0, 1.0))
 			bcNode.scale = Vector3(1.0, maxf(0.01, bcRise * bounce), 1.0)
+		fp["state"] = 1
 
 func makeWing(t0: float, t1: float, side: int, width: float, paint: Color, stripe: Color, title: String) -> StaticBody3D:
 	var c: Vector3 = edge(t0, side)
@@ -543,7 +766,7 @@ func makeUnion() -> void:
 		for k: int in range(6):
 			line.beam(edge(lerpf(a,end,k/6.0),1)-rim,edge(lerpf(a,end,(k+1)/6.0),1)-rim,0.14,GOLD)
 		var seam: Node3D = showMesh(plank,"Seal",line,U*0.064)
-		unions.append({"node":plank,"origin":plank.position,"start":56.71 + i*0.067,"side":1,"distance":1.91,"glow":seam,"drop":i == 5})
+		unions.append({"node":plank,"origin":plank.position,"start":56.71 + i*0.067,"side":1,"distance":1.91,"glow":seam,"drop":i == 5,"state":-1,"dropOff":NAN,"glowVis":-1})
 	var flipSpecs: Array[Dictionary] = [
 		{"t": 55.42, "side":  1, "len": 3.36, "wid": 0.42, "h": 0.51, "fStart": 54.36, "fEnd": 54.84, "colH": 0.72},
 		{"t": 56.48, "side": -1, "len": 4.20, "wid": 0.55, "h": 0.49, "fStart": 54.96, "fEnd": 55.44, "colH": 0.90},
@@ -573,7 +796,7 @@ func makeUnion() -> void:
 		bcB.block(U * (0.14 + colH), Vector3(fpWid * 1.18, 0.14, fpLen * 1.04), STONE)
 		bcB.block(U * (0.23 + colH), Vector3(fpWid * 1.24, 0.065, fpLen * 1.06), GOLD)
 		var bcMesh: Node3D = showMesh(fpBody, "BcColonnadeParapet%d" % fpIdx, bcB, U * fpH)
-		flipParapets.append({"ad": adMesh, "bc": bcMesh, "flipStart": float(fs["fStart"]), "flipEnd": float(fs["fEnd"])})
+		flipParapets.append({"ad": adMesh, "bc": bcMesh, "flipStart": float(fs["fStart"]), "flipEnd": float(fs["fEnd"]), "state": -1})
 	updateFlipParapets(0.0)
 	var ripple: Relief = Relief.new()
 	ripple.ring(Vector3.ZERO,1.0,0.046,SKY,false,40)
@@ -630,38 +853,108 @@ func makeUnion() -> void:
 
 func updateUnion(time: float) -> void:
 	for d: Dictionary in unions:
-		var close: float = smoothstep(d.start, d.start+0.27,time)
-		d.node.position = d.origin + X*d.side*d.distance*(1.0-close)
-		if d.has("glow"):
-			if d.drop:
-				d.node.position.y += road.dropOffset
-			d.glow.visible = time > d.start+0.10 and time < d.start+0.61
-			d.glow.scale.y = 0.34 + 1.3 * sin(PI*smoothstep(d.start+0.10,d.start+0.61,time))
+		var start: float = float(d["start"])
+		var hasGlow: bool = d.has("glow")
+		var isDrop: bool = hasGlow and bool(d["drop"])
+		var endT: float = start + (0.61 if hasGlow else 0.27)
+		var curDrop: float = road.dropOffset if isDrop else 0.0
+		var prevState: int = int(d["state"])
+		if time <= start:
+			if prevState == 0 and (not isDrop or float(d["dropOff"]) == curDrop):
+				continue
+			var pos0: Vector3 = (d["origin"] as Vector3) + X * (float(d["side"]) * float(d["distance"]))
+			if isDrop:
+				pos0.y += curDrop
+			(d["node"] as Node3D).position = pos0
+			if hasGlow and int(d["glowVis"]) != 0:
+				(d["glow"] as Node3D).visible = false
+				d["glowVis"] = 0
+			d["state"] = 0
+			d["dropOff"] = curDrop
+			continue
+		if time >= endT:
+			if prevState == 2 and (not isDrop or float(d["dropOff"]) == curDrop):
+				continue
+			var pos2: Vector3 = d["origin"] as Vector3
+			if isDrop:
+				pos2 = Vector3(pos2.x, pos2.y + curDrop, pos2.z)
+			(d["node"] as Node3D).position = pos2
+			if hasGlow and int(d["glowVis"]) != 0:
+				(d["glow"] as Node3D).visible = false
+				d["glowVis"] = 0
+			d["state"] = 2
+			d["dropOff"] = curDrop
+			continue
+		var close: float = smoothstep(start, start + 0.27, time)
+		var pos1: Vector3 = (d["origin"] as Vector3) + X * (float(d["side"]) * float(d["distance"]) * (1.0 - close))
+		if isDrop:
+			pos1.y += curDrop
+		(d["node"] as Node3D).position = pos1
+		if hasGlow:
+			var gVis: bool = time > start + 0.10 and time < start + 0.61
+			var gVisInt: int = 1 if gVis else 0
+			var glowNode: Node3D = d["glow"] as Node3D
+			if int(d["glowVis"]) != gVisInt:
+				glowNode.visible = gVis
+				d["glowVis"] = gVisInt
+			if gVis:
+				glowNode.scale.y = 0.34 + 1.3 * sin(PI * smoothstep(start + 0.10, start + 0.61, time))
+		d["state"] = 1
+		d["dropOff"] = curDrop
 	if is_instance_valid(weldBeam) and is_instance_valid(weldHalo):
 		var weldIn: float = smoothstep(56.05, 56.24, time)
 		var weldOut: float = 1.0 - smoothstep(56.78, 57.12, time)
 		var weldAmp: float = weldIn * weldOut
 		var weldVis: bool = weldAmp > 0.005
-		weldBeam.visible = weldVis
-		weldHalo.visible = weldVis
+		var wVisInt: int = 1 if weldVis else 0
+		if _weldVis != wVisInt:
+			weldBeam.visible = weldVis
+			weldHalo.visible = weldVis
+			_weldVis = wVisInt
 		if weldVis:
 			var sweepZ: float = maxf(0.04, smoothstep(56.06, 56.66, time))
 			var shimmer: float = 0.80 + 0.20 * sin(time * 28.0)
 			weldBeam.scale = Vector3(1.0 + 0.45 * weldAmp, 0.35 + 2.2 * weldAmp * shimmer, sweepZ)
 			weldHalo.scale = Vector3(1.0, 0.25 + 1.65 * weldAmp * shimmer, sweepZ)
 	if is_instance_valid(cliffLip):
-		var tipU: float = smoothstep(57.18, 57.52, time)
-		var dropTip: float = smoothstep(57.51, 58.35, time)
-		cliffLip.position = cliffLipBase + Vector3(0.0, road.dropOffset, 0.0)
-		cliffLip.rotation.x = -(deg_to_rad(15.0) * tipU + deg_to_rad(20.0) * dropTip)
-		cliffLip.visible = time >= 52.2 and time < 59.4
+		if time < 52.2 or time >= 59.4:
+			if _cliffLipState != 0:
+				cliffLip.visible = false
+				_cliffLipState = 0
+		elif time <= 57.18 and road.dropOffset == 0.0:
+			if _cliffLipState != 2:
+				cliffLip.visible = true
+				cliffLip.position = cliffLipBase
+				cliffLip.rotation.x = 0.0
+				_cliffLipState = 2
+				_cliffLipDrop = 0.0
+		else:
+			if _cliffLipState != 1 and not cliffLip.visible:
+				cliffLip.visible = true
+			var tipU: float = smoothstep(57.18, 57.52, time)
+			var dropTip: float = smoothstep(57.51, 58.35, time)
+			cliffLip.position = cliffLipBase + Vector3(0.0, road.dropOffset, 0.0)
+			cliffLip.rotation.x = -(deg_to_rad(15.0) * tipU + deg_to_rad(20.0) * dropTip)
+			_cliffLipState = 1
+			_cliffLipDrop = road.dropOffset
 	if time < 61.6:
-		for i: int in range(3):
-			var phase: float = smoothstep(58.57,59.56,time - i*0.11)
-			var radius: float = 0.01 + phase * 3.28
-			pool[i].scale = Vector3(radius,0.08,radius)
-			pool[i].visible = phase > 0.005 and phase < 0.99
-		pool[3].scale.y = 0.05 + 0.52 * sin(PI * smoothstep(58.49,59.16,time))
+		if time <= 58.49 or time >= 59.89:
+			if _poolState != 0:
+				for i: int in range(3):
+					pool[i].visible = false
+				pool[3].scale.y = 0.05
+				_poolState = 0
+		else:
+			_poolState = 1
+			for i: int in range(3):
+				var phase: float = smoothstep(58.57, 59.56, time - i * 0.11)
+				var pVis: bool = phase > 0.005 and phase < 0.99
+				if pool[i].visible != pVis:
+					pool[i].visible = pVis
+				if pVis:
+					var radius: float = 0.01 + phase * 3.28
+					pool[i].scale = Vector3(radius, 0.08, radius)
+			pool[3].scale.y = 0.05 + 0.52 * sin(PI * smoothstep(58.49, 59.16, time))
 
 func appendSculptedOrangeArc(
 	meshBatch: Relief,
@@ -917,12 +1210,16 @@ func makeKeyboard() -> void:
 	wave.ring(Vector3.ZERO,1.0,0.051,PAPER,false,40)
 	lanes.append(showMesh(root,"ConvergedWave",wave,at(65.86)+U*0.005))
 	var enterDummy: Node3D = group(root,"FirstEnterBase",at(69.47)-U*0.077)
+	_lanes5BaseY = at(69.47).y
 	enterDummy.visible = false
 	lanes.append(enterDummy)
 	for t: float in road.level.turns:
 		if t >= 60.63 and t <= 63.12:
 			keyTimes.append(t)
 			litKeys.append(slab(root,"Pulse%d" % keyTimes.size(),at(t),Vector3(1.85,0.050,0.25),SKY))
+	_litKeyVis = PackedByteArray()
+	_litKeyVis.resize(litKeys.size())
+	_litKeyVis.fill(2)
 
 func makeSimulation() -> void:
 	section("Simulation",65.96,76.4)
@@ -985,36 +1282,114 @@ func makeSimulation() -> void:
 			terrace.block(crownTerracePos + Vector3(pxSign * 1.56, -13.20, pzSign * 1.28), Vector3(0.34, 24.0, 0.34), SEA)
 		terrace.block(crownTerracePos + Vector3(pxSign * 0.88, -12.60, 1.37), Vector3(0.12, 22.0, 0.06), TEAL)
 	showMesh(root, "Crown1SignTerrace", terrace)
+	_cageAt70Y = at(70.0).y
 
 func keysAndGlass(time: float) -> void:
 	if time < 71.7:
 		for i: int in range(litKeys.size()):
 			var t: float = keyTimes[i]
 			var hit: float = road.hitAt(t)
-			var pulse: float = smoothstep(hit,hit+0.39,time)
-			litKeys[i].visible = hit >= 0 and time >= hit and pulse < 0.999
-			if litKeys[i].visible:
-				var side: int = 1 if road.lateral(t) > road.valueAt(road.centers,t) else -1
-				litKeys[i].position = edge(t,side).lerp(edge(t,-side),pulse) + U*0.08
+			var pulse: float = smoothstep(hit, hit + 0.39, time)
+			var kVis: bool = hit >= 0.0 and time >= hit and pulse < 0.999
+			if not kVis:
+				if _litKeyVis[i] != 0:
+					litKeys[i].visible = false
+					_litKeyVis[i] = 0
+				continue
+			if _litKeyVis[i] != 1:
+				litKeys[i].visible = true
+				_litKeyVis[i] = 1
+			var side: int = 1 if road.lateral(t) > road.valueAt(road.centers, t) else -1
+			litKeys[i].position = edge(t, side).lerp(edge(t, -side), pulse) + U * 0.08
 		for side: int in range(2):
-			lanes[2*side].visible = time < 63.37 + side*0.94
-			lanes[2*side+1].position = edge(65.86,side*2-1).lerp(at(65.86),smoothstep(64.94,65.69,time)) + U*0.10
-			lanes[2*side+1].visible = time > 64.8 and time < 65.8
-		var radius: float = 0.01 + 6.89*smoothstep(65.69,66.62,time)
-		lanes[4].scale = Vector3(radius,0.08,radius)
-		lanes[4].visible = time > 65.69 and time < 66.62
-		lanes[5].position.y = at(69.47).y - 0.077 - 1.2*(1.0-smoothstep(67.78,68.33,time))
+			var chVis: bool = time < 63.37 + side * 0.94
+			var chNode: Node3D = lanes[2 * side]
+			if chNode.visible != chVis:
+				chNode.visible = chVis
+			var sigNode: Node3D = lanes[2 * side + 1]
+			var sigVis: bool = time > 64.8 and time < 65.8
+			if sigNode.visible != sigVis:
+				sigNode.visible = sigVis
+			if sigVis:
+				sigNode.position = edge(65.86, side * 2 - 1).lerp(at(65.86), smoothstep(64.94, 65.69, time)) + U * 0.10
+		var w4Vis: bool = time > 65.69 and time < 66.62
+		if lanes[4].visible != w4Vis:
+			lanes[4].visible = w4Vis
+		if w4Vis:
+			var radius: float = 0.01 + 6.89 * smoothstep(65.69, 66.62, time)
+			lanes[4].scale = Vector3(radius, 0.08, radius)
+		if time <= 67.78:
+			if _lanes5State != 0:
+				lanes[5].position.y = _lanes5BaseY - 1.277
+				_lanes5State = 0
+		elif time >= 68.33:
+			if _lanes5State != 2:
+				lanes[5].position.y = _lanes5BaseY - 0.077
+				_lanes5State = 2
+		else:
+			lanes[5].position.y = _lanes5BaseY - 0.077 - 1.2 * (1.0 - smoothstep(67.78, 68.33, time))
+			_lanes5State = 1
 	if time >= 65.96:
 		for i: int in range(2):
-			var raise: float = smoothstep(69.45 + 1.42*i,70.09 + 1.5*i,time)
-			cages[i].scale.y = maxf(0.004,raise)
-			cages[i].position.y = at(70.0).y * (1.0 - cages[i].scale.y)
-			cages[i].visible = raise > 0.01
-		for i: int in range(2):
-			cages[1].get_child(i).position.y = -4.5 * smoothstep(72.45,73.32,time)
-			cages[1].get_child(i).position.x = (i*2-1) * 2.86 * smoothstep(72.45,73.32,time)
-		cages[2].visible = time>=70.08
-		cages[2].scale.y = maxf(0.001,smoothstep(70.08,70.7,time))
+			var rStart: float = 69.45 + 1.42 * i
+			var rEnd: float = 70.09 + 1.5 * i
+			if time <= rStart:
+				if _cageStates[i] != 0:
+					cages[i].scale.y = 0.004
+					cages[i].position.y = _cageAt70Y * 0.996
+					cages[i].visible = false
+					_cageStates[i] = 0
+			elif time >= rEnd:
+				if _cageStates[i] != 2:
+					cages[i].scale.y = 1.0
+					cages[i].position.y = 0.0
+					cages[i].visible = true
+					_cageStates[i] = 2
+			else:
+				var raise: float = smoothstep(rStart, rEnd, time)
+				var sy: float = maxf(0.004, raise)
+				cages[i].scale.y = sy
+				cages[i].position.y = _cageAt70Y * (1.0 - sy)
+				var cVis: bool = raise > 0.01
+				if cages[i].visible != cVis:
+					cages[i].visible = cVis
+				_cageStates[i] = 1
+		if time <= 72.45:
+			if _cageStates[3] != 0:
+				for i: int in range(2):
+					var ch: Node3D = cages[1].get_child(i) as Node3D
+					ch.position.y = 0.0
+					ch.position.x = 0.0
+				_cageStates[3] = 0
+		elif time >= 73.32:
+			if _cageStates[3] != 2:
+				for i: int in range(2):
+					var ch: Node3D = cages[1].get_child(i) as Node3D
+					ch.position.y = -4.5
+					ch.position.x = (i * 2 - 1) * 2.86
+				_cageStates[3] = 2
+		else:
+			var hSlide: float = smoothstep(72.45, 73.32, time)
+			for i: int in range(2):
+				var ch: Node3D = cages[1].get_child(i) as Node3D
+				ch.position.y = -4.5 * hSlide
+				ch.position.x = (i * 2 - 1) * 2.86 * hSlide
+			_cageStates[3] = 1
+		if time < 70.08:
+			if _cageStates[2] != 0:
+				cages[2].visible = false
+				cages[2].scale.y = 0.001
+				_cageStates[2] = 0
+		elif time >= 70.7:
+			if _cageStates[2] != 2:
+				cages[2].visible = true
+				cages[2].scale.y = 1.0
+				_cageStates[2] = 2
+		else:
+			if _cageStates[2] != 1:
+				cages[2].visible = true
+			cages[2].scale.y = maxf(0.001, smoothstep(70.08, 70.7, time))
+			_cageStates[2] = 1
 
 func makeResonance() -> void:
 	section("TuningGlass",99.9,113.4)
@@ -1027,8 +1402,9 @@ func makeResonance() -> void:
 		for side: int in [-1,1]:
 			var tile: StaticBody3D = makeWing(a,a+0.3,side,2.8 if i % 2 else 3.53,STONE,TEAL if side > 0 else GOLD,"PuzzleHalf")
 			var start: float = 109.85 if i == 7 and side > 0 else 107.44 + i*0.28
-			unions.append({"node":tile,"origin":tile.position,"start":start,"side":side,"distance":5.32 if start > 109.7 else 3.16})
+			unions.append({"node":tile,"origin":tile.position,"start":start,"side":side,"distance":5.32 if start > 109.7 else 3.16,"state":-1,"dropOff":NAN,"glowVis":-1})
 	var p: Vector3 = at(110.35)
+	_crownBasePos = p
 	var baseRadius: float = edge(110.35,1).x - p.x + 0.25
 	var frame: Relief = Relief.new()
 	for side: int in [-1,1]:
@@ -1076,6 +1452,7 @@ func makeResonance() -> void:
 				"side": side,
 				"start": tLock - 0.56,
 				"lock": tLock,
+				"state": -1,
 			})
 	var haloOrigin: Vector3 = at(110.35) + U * 0.032
 	var compHalo: Relief = Relief.new()
@@ -1100,23 +1477,70 @@ func resonate(time: float) -> void:
 		pane.rotation.z = 0.23 * echo - 0.16 * sin(PI * smoothstep(104.47, 105.84, time - float(idx) * 0.027))
 		if pane.get_child_count() > 1:
 			pane.get_child(1).scale = Vector3.ONE * (1.0 + absf(echo))
-	var leave: float = smoothstep(111.91,112.76,time)
-	crown.position = at(110.35)+U*(1.60 + 4.9*(1.0-smoothstep(109.50,110.31,time)) - leave*14.3)
-	crown.rotation.z = leave * 0.76
-	ringLight.visible = time > 110.30 and time < 110.65
+	if time <= 109.50:
+		if _crownState != 0:
+			crown.position = _crownBasePos + U * 6.50
+			crown.rotation.z = 0.0
+			_crownState = 0
+	elif time >= 110.31 and time <= 111.91:
+		if _crownState != 2:
+			crown.position = _crownBasePos + U * 1.60
+			crown.rotation.z = 0.0
+			_crownState = 2
+	elif time >= 112.76:
+		if _crownState != 4:
+			crown.position = _crownBasePos + U * (1.60 - 14.3)
+			crown.rotation.z = 0.76
+			_crownState = 4
+	else:
+		var leave: float = smoothstep(111.91, 112.76, time)
+		crown.position = _crownBasePos + U * (1.60 + 4.9 * (1.0 - smoothstep(109.50, 110.31, time)) - leave * 14.3)
+		crown.rotation.z = leave * 0.76
+		_crownState = 1
+	var rlVis: bool = time > 110.30 and time < 110.65
+	if ringLight.visible != rlVis:
+		ringLight.visible = rlVis
 	var compFade: float = 1.0 - smoothstep(111.05, 111.65, time)
+	var wingsVis: bool = time >= 106.2 and compFade > 0.01
 	for cw: Dictionary in completionWings:
+		var prevState: int = int(cw["state"])
+		if not wingsVis:
+			if prevState != 0:
+				(cw["node"] as Node3D).visible = false
+				cw["state"] = 0
+			continue
+		var wStart: float = float(cw["start"])
+		var wLock: float = float(cw["lock"])
+		if time >= wLock:
+			if prevState != 2:
+				var wNode2: Node3D = cw["node"] as Node3D
+				if prevState <= 0:
+					wNode2.visible = true
+				wNode2.position = cw["origin"] as Vector3
+				cw["state"] = 2
+			continue
+		if time <= wStart:
+			if prevState != 3:
+				var wNode3: Node3D = cw["node"] as Node3D
+				if prevState <= 0:
+					wNode3.visible = true
+				wNode3.position = (cw["origin"] as Vector3) + X * (float(cw["side"]) * 1.1)
+				cw["state"] = 3
+			continue
 		var wNode: Node3D = cw["node"] as Node3D
-		wNode.visible = time >= 106.2 and compFade > 0.01
-		if wNode.visible:
-			var slideU: float = smoothstep(float(cw["start"]), float(cw["lock"]), time)
-			var sideSign: float = float(cw["side"])
-			var originPos: Vector3 = cw["origin"] as Vector3
-			wNode.position = originPos + X * (sideSign * 1.1 * (1.0 - slideU))
+		if prevState <= 0:
+			wNode.visible = true
+		var slideU: float = smoothstep(wStart, wLock, time)
+		wNode.position = (cw["origin"] as Vector3) + X * (float(cw["side"]) * 1.1 * (1.0 - slideU))
+		cw["state"] = 1
 	if is_instance_valid(completionHalo):
 		var haloOn: float = smoothstep(107.60, 108.35, time) * (1.0 - smoothstep(110.75, 111.15, time))
-		completionHalo.visible = haloOn > 0.01
-		if completionHalo.visible:
+		var hVis: bool = haloOn > 0.01
+		var hVisInt: int = 1 if hVis else 0
+		if _compHaloVis != hVisInt:
+			completionHalo.visible = hVis
+			_compHaloVis = hVisInt
+		if hVis:
 			var bloom: float = 1.0 + 0.85 * exp(-pow((time - 110.35) / 0.28, 2.0))
 			completionHalo.scale = Vector3(1.0, maxf(0.05, haloOn * bloom), 1.0)
 
@@ -1235,6 +1659,7 @@ func makeRoom() -> void:
 			"side": single,
 			"land": float(cbMech.get("land", cbTime - 0.50)),
 			"release": cbRelease,
+			"state": -1,
 		})
 		var cbHalfT: float = 1.12 / spd
 		if single < 0:
@@ -1264,7 +1689,7 @@ func makeRoom() -> void:
 		frame.beam(edge(t,-1,0.14)-mid+U*height,edge(t,1,0.14)-mid+U*height,0.17,BLUE)
 		frame.beam(edge(t,-1)-mid+U*(height-0.21),edge(t,1)-mid+U*(height-0.21),0.08,RED)
 		var roof: Node3D = showMesh(root,"Containment%d" % (i+1),frame,mid)
-		chambers.append({"gate":roof,"seat":pivot,"start":first,"t":t,"side":side,"base":mid})
+		chambers.append({"gate":roof,"seat":pivot,"start":first,"t":t,"side":side,"base":mid,"state":-1})
 		if i == 1:
 			for k: int in [-1,1]:
 				var reflection: Relief = Relief.new()
@@ -1295,7 +1720,7 @@ func makeRoom() -> void:
 					item.block(U*0.17,Vector3(1.03,0.10,1.38),PAPER,Basis(U,0.3))
 					item.block(U*0.24,Vector3(1.12,0.09,1.53),GOLD,Basis(U,0.3))
 				object = showMesh(joint,"Belonging",item,U*1.32)
-			chairs.append({"chair":joint,"side":side,"pad":cushion,"object":object,"order":float(i)/seatDenom,"time":t,"index":i})
+			chairs.append({"chair":joint,"side":side,"pad":cushion,"object":object,"order":float(i)/seatDenom,"time":t,"index":i,"wingBeat":-1.0,"startT":0.0,"state":-1})
 		for i: int in range(7):
 			var a: float = 110.90 + 0.82*i
 			var panel: StaticBody3D = makeWing(a,a+0.82,side,5.04,STONE,BLUE,"FallingWing")
@@ -1312,7 +1737,7 @@ func makeRoom() -> void:
 			var roof: Node3D = group(panel,"RoofRunner",corner+U*4.69)
 			slab(roof,"GlassCeiling",-X*side*1.86,Vector3(3.72,0.11,8.03),TEAL,true)
 			slab(roof,"Guide",-X*side*2.15,Vector3(4.31,0.16,0.14),BLUE)
-			panels.append({"wing":panel,"fence":fence,"roof":roof,"side":side,"order":i,"base":panel.position,"top":roof.position,"midT":a+0.41})
+			panels.append({"wing":panel,"fence":fence,"roof":roof,"side":side,"order":i,"base":panel.position,"top":roof.position,"midT":a+0.41,"wingBeat":-1.0,"startT":0.0,"state":-1,"wingMoved":false})
 	# #30: 6 pairs of pure-visual breakaway outer floor wing slabs (0 collision), 1 pair per "You have left" beat.
 	isolationWings.clear()
 	var leftBeats: PackedFloat64Array = PackedFloat64Array([111.922, 112.873, 113.821, 114.729, 115.677, 116.665])
@@ -1354,7 +1779,37 @@ func makeRoom() -> void:
 				"beat": beatT,
 				"t0": t0,
 				"t1": t1,
+				"state": -1,
 			})
+	_chairBaseY = at(111.60).y
+	for ch: Dictionary in chairs:
+		var cSide: int = int(ch["side"])
+		var cCyan: bool = cSide > 0
+		var wingBeat: float = -1.0
+		if int(ch["index"]) > 0:
+			var cT: float = float(ch["time"])
+			for iw: Dictionary in isolationWings:
+				if int(iw["side"]) == cSide and cT >= float(iw["t0"]) - 0.04 and cT <= float(iw["t1"]) + 0.04:
+					wingBeat = float(iw["beat"])
+					break
+		var startT: float = (113.20 if (cCyan and ch["object"] != null) else (114.15 if cCyan else 116.09)) + float(ch["order"]) * 0.56
+		if wingBeat >= 0.0:
+			startT = minf(startT, wingBeat)
+		ch["wingBeat"] = wingBeat
+		ch["startT"] = startT
+	for pn: Dictionary in panels:
+		var pSide: int = int(pn["side"])
+		var pMidT: float = float(pn["midT"])
+		var pWingBeat: float = -1.0
+		for iw: Dictionary in isolationWings:
+			if int(iw["side"]) == pSide and pMidT >= float(iw["t0"]) - 0.15 and pMidT <= float(iw["t1"]) + 0.15:
+				pWingBeat = float(iw["beat"])
+				break
+		var pStartT: float = (115.18 if pSide > 0 else 116.10) + float(pn["order"]) * 0.086
+		if pWingBeat >= 0.0:
+			pStartT = minf(pStartT, pWingBeat - 0.04)
+		pn["wingBeat"] = pWingBeat
+		pn["startT"] = pStartT
 
 func tintColor(side: int) -> Color:
 	return TEAL if side > 0 else RED
@@ -1362,80 +1817,214 @@ func tintColor(side: int) -> Color:
 func waiting(time: float) -> void:
 	for i: int in range(chambers.size()):
 		var d: Dictionary = chambers[i]
-		var depart: float = smoothstep(116.26,116.88,time - i*0.096)
-		var slide: float = smoothstep(d.start - 0.93,d.start - 0.41,time)
-		d.seat.rotation.y = 0.0
-		d.gate.position = d.base + U * (7.1*(1.0-slide)+depart*4.98)
-		d.gate.visible = depart < 0.95 and time < d.t + 0.32
+		var prevState: int = int(d["state"])
+		if prevState == -1:
+			(d["seat"] as Node3D).rotation.y = 0.0
+		var gate: Node3D = d["gate"] as Node3D
+		var dStart: float = float(d["start"])
+		var dT: float = float(d["t"])
+		var departStart: float = 116.26 + float(i) * 0.096
+		var depart: float = smoothstep(departStart, departStart + 0.62, time)
+		if depart >= 0.95 or time >= dT + 0.32:
+			if prevState != 3:
+				gate.visible = false
+				d["state"] = 3
+			continue
+		if time <= dStart - 0.93:
+			if prevState != 0:
+				gate.position = (d["base"] as Vector3) + U * 7.1
+				gate.visible = true
+				d["state"] = 0
+			continue
+		if time >= dStart - 0.41 and time <= departStart:
+			if prevState != 2:
+				gate.position = d["base"] as Vector3
+				gate.visible = true
+				d["state"] = 2
+			continue
+		var slide: float = smoothstep(dStart - 0.93, dStart - 0.41, time)
+		gate.position = (d["base"] as Vector3) + U * (7.1 * (1.0 - slide) + depart * 4.98)
+		if prevState != 1 and not gate.visible:
+			gate.visible = true
+		d["state"] = 1
 	for cb: Dictionary in crossBenches:
-		var cbPivot: Node3D = cb["pivot"] as Node3D
-		var cbSide: int = int(cb["side"])
 		var cbLand: float = float(cb["land"])
 		var cbRel: float = float(cb["release"])
+		var prevState: int = int(cb["state"])
+		if time <= cbLand - 0.53 or time >= cbRel + 0.50:
+			if prevState != 0:
+				(cb["pivot"] as Node3D).rotation.y = -float(cb["side"]) * PI * 0.5
+				cb["state"] = 0
+			continue
+		if time >= cbLand and time <= cbRel:
+			if prevState != 2:
+				(cb["pivot"] as Node3D).rotation.y = 0.0
+				cb["state"] = 2
+			continue
 		var slideU: float = smoothstep(cbLand - 0.53, cbLand, time)
 		var depU: float = smoothstep(cbRel, cbRel + 0.50, time)
 		var rotU: float = smoothstep(0.28, 0.92, slideU) * (1.0 - smoothstep(0.0, 0.60, depU))
-		cbPivot.rotation.y = -float(cbSide) * (1.0 - rotU) * PI * 0.5
-	traces[0].visible = time < 116.07
-	traces[1].visible = time < 112.42
+		(cb["pivot"] as Node3D).rotation.y = -float(cb["side"]) * (1.0 - rotU) * PI * 0.5
+		cb["state"] = 1
+	var tr0Vis: bool = time < 116.07
+	if traces[0].visible != tr0Vis:
+		traces[0].visible = tr0Vis
+	var tr1Vis: bool = time < 112.42
+	if traces[1].visible != tr1Vis:
+		traces[1].visible = tr1Vis
 	for d: Dictionary in chairs:
-		var t: float = time - d.order*0.56
-		var cyan: bool = d.side > 0
-		var leave: float = smoothstep(115.08,115.48,t) if cyan else smoothstep(116.09,116.55,t)
-		var chairIdx: int = int(d.get("index", 0))
-		if chairIdx > 0:
-			var chairT: float = float(d.get("time", 111.05))
-			for iw: Dictionary in isolationWings:
-				if int(iw["side"]) == int(d.side) and chairT >= float(iw["t0"]) - 0.04 and chairT <= float(iw["t1"]) + 0.04:
-					var wingBeat: float = float(iw["beat"])
-					var wingLeave: float = smoothstep(wingBeat, wingBeat + 0.52, time)
-					leave = maxf(leave, wingLeave)
-					break
-		d.chair.rotation.z = -d.side * leave * 1.6
-		d.chair.position.y = at(111.60).y - leave*1.62
-		d.chair.visible = leave < 0.987
-		d.pad.scale.y = maxf(0.018,1.0-smoothstep(114.15,114.50,t)) if cyan else 1.0
-		d.pad.visible = not cyan or t < 114.50
-		if cyan and d.object != null:
-			d.object.scale = Vector3.ONE * maxf(0.01,1.0-smoothstep(113.20,113.56,t))
-			d.object.visible = t < 113.56
+		var prevState: int = int(d["state"])
+		var startT: float = float(d["startT"])
+		var cyan: bool = int(d["side"]) > 0
+		if time <= startT:
+			if prevState != 0:
+				var ch0: Node3D = d["chair"] as Node3D
+				ch0.rotation.z = 0.0
+				ch0.position.y = _chairBaseY
+				ch0.visible = true
+				var pad0: Node3D = d["pad"] as Node3D
+				pad0.scale.y = 1.0
+				pad0.visible = true
+				if cyan and d["object"] != null:
+					var obj0: Node3D = d["object"] as Node3D
+					obj0.scale = Vector3.ONE
+					obj0.visible = true
+				d["state"] = 0
+			continue
+		var t: float = time - float(d["order"]) * 0.56
+		var leave: float = smoothstep(115.08, 115.48, t) if cyan else smoothstep(116.09, 116.55, t)
+		var wingBeat: float = float(d["wingBeat"])
+		if wingBeat >= 0.0:
+			leave = maxf(leave, smoothstep(wingBeat, wingBeat + 0.52, time))
+		if leave >= 0.987:
+			if prevState != 2:
+				(d["chair"] as Node3D).visible = false
+				d["state"] = 2
+			continue
+		var ch1: Node3D = d["chair"] as Node3D
+		if prevState != 1:
+			ch1.visible = true
+		ch1.rotation.z = -float(d["side"]) * leave * 1.6
+		ch1.position.y = _chairBaseY - leave * 1.62
+		var pad1: Node3D = d["pad"] as Node3D
+		if cyan:
+			var padVis: bool = t < 114.50
+			if pad1.visible != padVis:
+				pad1.visible = padVis
+			if padVis:
+				pad1.scale.y = maxf(0.018, 1.0 - smoothstep(114.15, 114.50, t))
+			if d["object"] != null:
+				var obj1: Node3D = d["object"] as Node3D
+				var objVis: bool = t < 113.56
+				if obj1.visible != objVis:
+					obj1.visible = objVis
+				if objVis:
+					obj1.scale = Vector3.ONE * maxf(0.01, 1.0 - smoothstep(113.20, 113.56, t))
+		elif prevState != 1:
+			pad1.scale.y = 1.0
+			pad1.visible = true
+		d["state"] = 1
 	for iw: Dictionary in isolationWings:
+		var beatT: float = float(iw["beat"])
+		var prevState: int = int(iw["state"])
+		if time <= beatT - 0.08:
+			if prevState != 0:
+				var wn0: MeshInstance3D = iw["node"] as MeshInstance3D
+				wn0.visible = true
+				wn0.rotation.z = 0.0
+				wn0.position = iw["base"] as Vector3
+				iw["state"] = 0
+			continue
+		var dropU: float = clampf((time - (beatT + 0.16)) / 0.89, 0.0, 1.0)
+		if dropU >= 0.995:
+			if prevState != 2:
+				(iw["node"] as MeshInstance3D).visible = false
+				iw["state"] = 2
+			continue
 		var wNode: MeshInstance3D = iw["node"] as MeshInstance3D
+		if prevState != 1:
+			wNode.visible = true
 		var basePos: Vector3 = iw["base"] as Vector3
 		var sideSign: float = float(iw["side"])
-		var beatT: float = float(iw["beat"])
 		var preCrack: float = smoothstep(beatT - 0.08, beatT, time)
 		var hingeU: float = smoothstep(beatT, beatT + 0.44, time)
-		var dropU: float = clampf((time - (beatT + 0.16)) / 0.89, 0.0, 1.0)
-		wNode.visible = dropU < 0.995
-		if wNode.visible:
-			wNode.rotation.z = -sideSign * (deg_to_rad(2.5) * preCrack + deg_to_rad(80.0) * hingeU)
-			wNode.position = basePos + Vector3(sideSign * 1.45 * dropU, -0.03 * preCrack - 11.5 * dropU * dropU, 0.0)
+		wNode.rotation.z = -sideSign * (deg_to_rad(2.5) * preCrack + deg_to_rad(80.0) * hingeU)
+		wNode.position = basePos + Vector3(sideSign * 1.45 * dropU, -0.03 * preCrack - 11.5 * dropU * dropU, 0.0)
+		iw["state"] = 1
 	for d: Dictionary in panels:
-		var t: float = time - d.order*0.086
-		var cyan: bool = d.side > 0
-		var roll: float = smoothstep(115.18,115.63,t) if cyan else smoothstep(116.12,116.58,t)
-		var slide: float = smoothstep(116.10,116.62,t)
-		var fall: float = smoothstep(116.45,116.95,t)
-		var pMidT: float = float(d.get("midT", 111.31))
-		for iw: Dictionary in isolationWings:
-			if int(iw["side"]) == int(d.side) and pMidT >= float(iw["t0"]) - 0.15 and pMidT <= float(iw["t1"]) + 0.15:
-				var wbT: float = float(iw["beat"])
-				roll = maxf(roll, smoothstep(wbT - 0.04, wbT + 0.42, time))
-				slide = maxf(slide, smoothstep(wbT, wbT + 0.46, time))
-				break
-		d.fence.rotation.z = -d.side*roll*1.82
-		d.fence.visible = roll < 0.98
-		d.roof.position = d.top + X * d.side * slide * 7.2
-		d.roof.visible = slide < 0.98
-		d.wing.rotation.z = -d.side*fall*1.5
-		d.wing.position = d.base - U * fall * 8.6
-		d.wing.visible = fall < 0.985
-		d.wing.collision_layer = 2 if fall < 0.985 else 0
+		var prevState: int = int(d["state"])
+		var startT: float = float(d["startT"])
+		var orderF: float = float(d["order"])
+		if time <= startT:
+			if prevState != 0:
+				var f0: Node3D = d["fence"] as Node3D
+				f0.rotation.z = 0.0
+				f0.visible = true
+				var r0: Node3D = d["roof"] as Node3D
+				r0.position = d["top"] as Vector3
+				r0.visible = true
+				var w0: StaticBody3D = d["wing"] as StaticBody3D
+				w0.rotation.z = 0.0
+				w0.position = d["base"] as Vector3
+				w0.visible = true
+				w0.collision_layer = 2
+				d["wingMoved"] = false
+				d["state"] = 0
+			continue
+		var t: float = time - orderF * 0.086
+		var fall: float = smoothstep(116.45, 116.95, t)
+		if fall >= 0.985:
+			if prevState != 2:
+				(d["fence"] as Node3D).visible = false
+				(d["roof"] as Node3D).visible = false
+				var w2: StaticBody3D = d["wing"] as StaticBody3D
+				w2.visible = false
+				w2.collision_layer = 0
+				d["wingMoved"] = true
+				d["state"] = 2
+			continue
+		var cyan: bool = int(d["side"]) > 0
+		var roll: float = smoothstep(115.18, 115.63, t) if cyan else smoothstep(116.12, 116.58, t)
+		var slide: float = smoothstep(116.10, 116.62, t)
+		var wbT: float = float(d["wingBeat"])
+		if wbT >= 0.0:
+			roll = maxf(roll, smoothstep(wbT - 0.04, wbT + 0.42, time))
+			slide = maxf(slide, smoothstep(wbT, wbT + 0.46, time))
+		var fence: Node3D = d["fence"] as Node3D
+		var fVis: bool = roll < 0.98
+		if fence.visible != fVis:
+			fence.visible = fVis
+		if fVis:
+			fence.rotation.z = -float(d["side"]) * roll * 1.82
+		var roof: Node3D = d["roof"] as Node3D
+		var rVis: bool = slide < 0.98
+		if roof.visible != rVis:
+			roof.visible = rVis
+		if rVis:
+			roof.position = (d["top"] as Vector3) + X * (float(d["side"]) * slide * 7.2)
+		var wing: StaticBody3D = d["wing"] as StaticBody3D
+		if fall > 0.0:
+			wing.rotation.z = -float(d["side"]) * fall * 1.5
+			wing.position = (d["base"] as Vector3) - U * (fall * 8.6)
+			if not wing.visible:
+				wing.visible = true
+			if wing.collision_layer != 2:
+				wing.collision_layer = 2
+			d["wingMoved"] = true
+		elif bool(d["wingMoved"]) or prevState != 1:
+			wing.rotation.z = 0.0
+			wing.position = d["base"] as Vector3
+			if not wing.visible:
+				wing.visible = true
+			if wing.collision_layer != 2:
+				wing.collision_layer = 2
+			d["wingMoved"] = false
+		d["state"] = 1
 
 func makeEditor() -> void:
 	section("EraseHistory",115.80,130.8)
 	cursor = slab(root,"InsertionPoint",Vector3.ZERO,Vector3(0.17,0.092,1.04),SKY)
+	_cursorDefaultPos = at(118.68) - X * 1.67 + U * 0.126
 	for i: int in range(8):
 		var side: int = 1 if i%2 else -1
 		var t: float = 118.74 + floori(i/2.0)*0.21
@@ -1446,6 +2035,9 @@ func makeEditor() -> void:
 		wing.block(X*side*0.92-U*0.07,Vector3(1.81,0.22,2.01),WINE)
 		wing.block(X*side*1.72+U*0.05,Vector3(0.08,0.07,1.87),SKY)
 		panelsForText.append(showMesh(root,"WriteCell",wing,p))
+	_panelsForTextStates = PackedInt32Array()
+	_panelsForTextStates.resize(panelsForText.size())
+	_panelsForTextStates.fill(-1)
 	var bracket: StaticBody3D = post(118.92,-1,2.27,1.02,0.83,INK,GOLD)
 	var braces: Relief = Relief.new()
 	for s: int in [-1,1]:
@@ -1471,11 +2063,12 @@ func makeEditor() -> void:
 					if (i+row+col+j)%4:
 						letter.block(Vector3((col-0.5)*0.16,0,(row-1)*0.2),Vector3(0.145,0.10,0.17),c)
 			var gl: Node3D = showMesh(root,"DeleteChar",letter,p)
-			symbols.append({"node":gl,"t":t+0.32+(3-j)*0.071,"rowT":t,"base":p,"side":side})
+			var symT: float = t + 0.32 + (3 - j) * 0.071
+			symbols.append({"node":gl,"t":symT,"appearT":maxf(118.89, symT - 1.96),"rowT":t,"base":p,"side":side,"state":-1})
 		if t >= 119.36 and t <= 125.80:
 			var rib: Relief = Relief.new()
 			rib.block(inner+X*side*1.04+U*0.017,Vector3(2.08,0.025,0.86),INK)
-			eraseRibbonNodes.append({"node": showMesh(root, "TerminalRibbon_%d" % i, rib), "t": t})
+			eraseRibbonNodes.append({"node": showMesh(root, "TerminalRibbon_%d" % i, rib), "t": t, "vis": -1})
 		else:
 			code.block(inner+X*side*1.04+U*0.017,Vector3(2.08,0.025,0.86),INK)
 	if not code.vertices.is_empty():
@@ -1497,7 +2090,7 @@ func makeEditor() -> void:
 			spill.block(Vector3(k*(slot.outer-slot.inner)*0.41,-0.4-n*0.39,sin(n)*0.63),Vector3.ONE*0.23,[GOLD,STONE,SKY,RED][n%4],Basis(Z,float(n)))
 		var cascadeView: MeshInstance3D = showMesh(root,"PixelCascade",spill,(a+b)*0.5+X*slot.side*(slot.outer-slot.inner)*0.5)
 		shards.append(cascadeView)
-		eraseCutNodes.append({"cut": cutView, "cascade": cascadeView, "t": (float(slot.start) + float(slot.end)) * 0.5})
+		eraseCutNodes.append({"cut": cutView, "cascade": cascadeView, "t": (float(slot.start) + float(slot.end)) * 0.5, "vis": -1})
 	for i: int in range(2):
 		var side: int = 1 if i%2 else -1
 		if not road.hasHeartCut:
@@ -1592,89 +2185,210 @@ func resolveHeartTrashMouthInRoot(queryTime: float) -> Vector3:
 
 func backspace(time: float) -> void:
 	for i: int in range(panelsForText.size()):
-		var spread: float = smoothstep(117.90,118.42,time - i*0.039)
-		panelsForText[i].rotation.z = (1.0-spread) * (1.56 if i%2==0 else -1.56)
-		panelsForText[i].visible = spread > 0.0
-	cursor.visible = (time >= 118.12 and time < 118.36) or (time >= 118.46 and time < 118.74)
-	cursor.position = at(118.68) - X*1.67 + U*0.126
+		var pStart: float = 117.90 + float(i) * 0.039
+		var pEnd: float = 118.42 + float(i) * 0.039
+		var prevP: int = _panelsForTextStates[i]
+		if time <= pStart:
+			if prevP != 0:
+				panelsForText[i].visible = false
+				panelsForText[i].rotation.z = 1.56 if i % 2 == 0 else -1.56
+				_panelsForTextStates[i] = 0
+		elif time >= pEnd:
+			if prevP != 2:
+				panelsForText[i].visible = true
+				panelsForText[i].rotation.z = 0.0
+				_panelsForTextStates[i] = 2
+		else:
+			var spread: float = smoothstep(pStart, pEnd, time)
+			if prevP != 1:
+				panelsForText[i].visible = true
+			panelsForText[i].rotation.z = (1.0 - spread) * (1.56 if i % 2 == 0 else -1.56)
+			_panelsForTextStates[i] = 1
+	var wantCursorVis: bool = (time >= 118.12 and time < 118.36) or (time >= 118.46 and time < 118.74)
+	var cursorCustom: bool = false
+	var wantCursorPos: Vector3 = _cursorDefaultPos
 	var waveT: float = float(road.eraseWaveTimeAt(time)) if road.has_method("eraseWaveTimeAt") else 0.0
 	for d: Dictionary in symbols:
-		var uOrig: float = smoothstep(d.t,d.t+0.16,time)
-		var rowT: float = float(d.get("rowT", 0.0))
+		var appearT: float = float(d["appearT"])
+		var prevState: int = int(d["state"])
+		if time < appearT:
+			if prevState != 0:
+				(d["node"] as Node3D).visible = false
+				d["state"] = 0
+			continue
+		var symT: float = float(d["t"])
+		var uOrig: float = smoothstep(symT, symT + 0.16, time)
+		var rowT: float = float(d["rowT"])
 		var waveU: float = smoothstep(rowT - 0.02, rowT + 0.24, waveT) if (rowT >= 119.36 and rowT <= 125.80) else 0.0
 		var u: float = maxf(uOrig, waveU)
-		d.node.visible = time >= maxf(118.89,d.t-1.96) and u < 1.0
-		d.node.position = d.base + U*(0.10 + waveU*0.55 - uOrig*0.39) - X*d.side*(uOrig*0.40 - waveU*0.35)
+		if u >= 1.0:
+			if prevState != 3:
+				(d["node"] as Node3D).visible = false
+				d["state"] = 3
+			continue
+		if uOrig <= 0.0 and waveU <= 0.0:
+			if prevState != 2:
+				var n2: Node3D = d["node"] as Node3D
+				n2.visible = true
+				n2.position = (d["base"] as Vector3) + U * 0.10
+				d["state"] = 2
+			continue
+		var n1: Node3D = d["node"] as Node3D
+		if prevState != 1 and prevState != 2:
+			n1.visible = true
+		var baseP: Vector3 = d["base"] as Vector3
+		var sideF: float = float(d["side"])
+		n1.position = baseP + U * (0.10 + waveU * 0.55 - uOrig * 0.39) - X * (sideF * (uOrig * 0.40 - waveU * 0.35))
+		d["state"] = 1
 		if uOrig > 0.0 and uOrig < 1.0 and waveU < 0.05:
-			cursor.visible = true
-			cursor.position = d.base + U*0.178 + X*d.side*(0.22-uOrig*0.76)
+			wantCursorVis = true
+			cursorCustom = true
+			wantCursorPos = baseP + U * 0.178 + X * (sideF * (0.22 - uOrig * 0.76))
+	var cVisInt: int = 1 if wantCursorVis else 0
+	if _cursorVis != cVisInt:
+		cursor.visible = wantCursorVis
+		_cursorVis = cVisInt
+	if cursorCustom:
+		cursor.position = wantCursorPos
+		_cursorAtDefault = false
+	elif wantCursorVis and not _cursorAtDefault:
+		cursor.position = _cursorDefaultPos
+		_cursorAtDefault = true
 	for rib: Dictionary in eraseRibbonNodes:
-		var rNode: Node3D = rib["node"] as Node3D
-		rNode.visible = waveT < float(rib["t"]) + 0.04
-	for ec: Dictionary in eraseCutNodes:
+		var rVis: bool = waveT < float(rib["t"]) + 0.04
+		var rVisInt: int = 1 if rVis else 0
+		if int(rib["vis"]) != rVisInt:
+			(rib["node"] as Node3D).visible = rVis
+			rib["vis"] = rVisInt
+	for i: int in range(eraseCutNodes.size()):
+		var ec: Dictionary = eraseCutNodes[i]
 		var ecT: float = float(ec["t"])
 		var ecVis: bool = waveT >= ecT - 0.14 and waveT < ecT + 0.12
-		(ec["cut"] as Node3D).visible = ecVis
-		(ec["cascade"] as Node3D).visible = ecVis
-	for i: int in range(shards.size()):
-		shards[i].position.y = -fposmod((time-118.90-0.29*i)*4.25,2.8)
-	var mouthInRoot: Vector3 = resolveHeartTrashMouthInRoot(maxf(time, 124.85))
-	var mouthFromHeart: Vector3 = mouthInRoot - heartCenterPos
-	for i: int in range(heart.size()):
-		var shardSide: float = 1.0 if i >= 4 else -1.0
-		var tLaunch: float = 124.02 + float(i % 4) * 0.065 + (0.04 if i >= 4 else 0.0)
-		var shardU: float = clampf((time - tLaunch) / 0.94, 0.0, 1.0)
-		if shardU <= 0.0:
-			heart[i].visible = true
-			heart[i].position = Vector3(0.0, -0.09, 0.0)
-			heart[i].rotation = Vector3.ZERO
-			heart[i].scale = Vector3.ONE
-		else:
-			var uEase: float = shardU * shardU * (2.5 - 1.5 * shardU)
-			var startS: Vector3 = Vector3(0.0, -0.09, 0.0)
-			var ctrlS: Vector3 = startS.lerp(mouthFromHeart, 0.45) + Vector3(shardSide * (1.25 + 0.42 * float(i % 4)), 3.35 + 0.55 * float(i % 4), (float(i % 4) - 1.5) * 0.65)
-			var invS: float = 1.0 - uEase
-			heart[i].position = invS * invS * startS + 2.0 * invS * uEase * ctrlS + uEase * uEase * mouthFromHeart
-			heart[i].rotation = Vector3(shardU * 2.8, shardU * shardSide * 3.2, shardU * (float(i) + 2.0) * 0.85)
-			var scS: float = maxf(0.01, 1.0 - pow(shardU, 2.1) * 0.92)
-			heart[i].scale = Vector3(scS, scS, scS)
-			heart[i].visible = shardU < 0.995
-	if is_instance_valid(heartCrackGlow):
-		var crackFlash: float = smoothstep(123.85, 123.98, time) * (1.0 - smoothstep(124.16, 124.42, time))
-		heartCrackGlow.visible = crackFlash > 0.01
-		if heartCrackGlow.visible:
-			heartCrackGlow.scale = Vector3(1.0 + 1.65 * crackFlash, 1.0 + 3.2 * crackFlash, 1.0)
-	for hc: Dictionary in heartCoverHalves:
-		var hNode: MeshInstance3D = hc["node"] as MeshInstance3D
-		var hSide: float = float(hc["side"])
-		if time <= 123.92:
-			hNode.visible = true
-			hNode.position = heartCenterPos
-			hNode.rotation = Vector3.ZERO
-			hNode.scale = Vector3.ONE
-		else:
-			var crackU: float = smoothstep(123.92, 124.28, time)
-			var popPos: Vector3 = heartCenterPos + Vector3(hSide * 1.05 * crackU, 1.45 * crackU, hSide * 0.22 * crackU)
-			var flyStartT: float = 124.22 + (0.06 if hSide < 0.0 else 0.0)
-			var flyU: float = clampf((time - flyStartT) / 0.90, 0.0, 1.0)
-			hNode.visible = flyU < 0.995
-			if hNode.visible:
-				if flyU <= 0.0:
-					hNode.position = popPos
-					hNode.rotation = Vector3(0.18 * crackU, hSide * 0.16 * crackU, -hSide * 0.36 * crackU)
-					hNode.scale = Vector3.ONE
-				else:
-					var fEase: float = flyU * flyU * (2.4 - 1.4 * flyU)
-					var ctrlH: Vector3 = popPos.lerp(mouthInRoot, 0.44) + Vector3(hSide * 1.35, 3.85 + (0.85 if hSide > 0.0 else 0.0), hSide * 0.55)
-					var invH: float = 1.0 - fEase
-					hNode.position = invH * invH * popPos + 2.0 * invH * fEase * ctrlH + fEase * fEase * mouthInRoot
-					hNode.rotation = Vector3(0.18 + flyU * 3.1, hSide * (0.16 + flyU * 2.6), -hSide * (0.36 + flyU * 3.4))
-					var scH: float = maxf(0.02, 1.0 - smoothstep(0.58, 1.0, flyU) * 0.86)
-					hNode.scale = Vector3(scH, scH, scH)
+		var ecVisInt: int = 1 if ecVis else 0
+		if int(ec["vis"]) != ecVisInt:
+			(ec["cut"] as Node3D).visible = ecVis
+			(ec["cascade"] as Node3D).visible = ecVis
+			ec["vis"] = ecVisInt
+		if ecVis and i < shards.size():
+			shards[i].position.y = -fposmod((time - 118.90 - 0.29 * i) * 4.25, 2.8)
+	if time <= 123.85:
+		if _heartState != 0:
+			for i: int in range(heart.size()):
+				heart[i].visible = true
+				heart[i].position = Vector3(0.0, -0.09, 0.0)
+				heart[i].rotation = Vector3.ZERO
+				heart[i].scale = Vector3.ONE
+			if is_instance_valid(heartCrackGlow):
+				heartCrackGlow.visible = false
+				_heartCrackVis = 0
+			for hc: Dictionary in heartCoverHalves:
+				var hNode0: MeshInstance3D = hc["node"] as MeshInstance3D
+				hNode0.visible = true
+				hNode0.position = heartCenterPos
+				hNode0.rotation = Vector3.ZERO
+				hNode0.scale = Vector3.ONE
+			_heartState = 0
+	elif time >= 125.25:
+		if _heartState != 2:
+			for i: int in range(heart.size()):
+				heart[i].visible = false
+			if is_instance_valid(heartCrackGlow):
+				heartCrackGlow.visible = false
+				_heartCrackVis = 0
+			for hc: Dictionary in heartCoverHalves:
+				(hc["node"] as MeshInstance3D).visible = false
+			_heartState = 2
+	else:
+		_heartState = 1
+		var mouthInRoot: Vector3 = resolveHeartTrashMouthInRoot(maxf(time, 124.85)) if time > 124.02 else Vector3.ZERO
+		var mouthFromHeart: Vector3 = mouthInRoot - heartCenterPos
+		for i: int in range(heart.size()):
+			var shardSide: float = 1.0 if i >= 4 else -1.0
+			var tLaunch: float = 124.02 + float(i % 4) * 0.065 + (0.04 if i >= 4 else 0.0)
+			var shardU: float = clampf((time - tLaunch) / 0.94, 0.0, 1.0)
+			if shardU <= 0.0:
+				if not heart[i].visible:
+					heart[i].visible = true
+				heart[i].position = Vector3(0.0, -0.09, 0.0)
+				heart[i].rotation = Vector3.ZERO
+				heart[i].scale = Vector3.ONE
+			else:
+				var sVis: bool = shardU < 0.995
+				if heart[i].visible != sVis:
+					heart[i].visible = sVis
+				if sVis:
+					var uEase: float = shardU * shardU * (2.5 - 1.5 * shardU)
+					var startS: Vector3 = Vector3(0.0, -0.09, 0.0)
+					var ctrlS: Vector3 = startS.lerp(mouthFromHeart, 0.45) + Vector3(shardSide * (1.25 + 0.42 * float(i % 4)), 3.35 + 0.55 * float(i % 4), (float(i % 4) - 1.5) * 0.65)
+					var invS: float = 1.0 - uEase
+					heart[i].position = invS * invS * startS + 2.0 * invS * uEase * ctrlS + uEase * uEase * mouthFromHeart
+					heart[i].rotation = Vector3(shardU * 2.8, shardU * shardSide * 3.2, shardU * (float(i) + 2.0) * 0.85)
+					var scS: float = maxf(0.01, 1.0 - pow(shardU, 2.1) * 0.92)
+					heart[i].scale = Vector3(scS, scS, scS)
+		if is_instance_valid(heartCrackGlow):
+			var crackFlash: float = smoothstep(123.85, 123.98, time) * (1.0 - smoothstep(124.16, 124.42, time))
+			var crVis: bool = crackFlash > 0.01
+			var crVisInt: int = 1 if crVis else 0
+			if _heartCrackVis != crVisInt:
+				heartCrackGlow.visible = crVis
+				_heartCrackVis = crVisInt
+			if crVis:
+				heartCrackGlow.scale = Vector3(1.0 + 1.65 * crackFlash, 1.0 + 3.2 * crackFlash, 1.0)
+		for hc: Dictionary in heartCoverHalves:
+			var hNode: MeshInstance3D = hc["node"] as MeshInstance3D
+			var hSide: float = float(hc["side"])
+			if time <= 123.92:
+				if not hNode.visible:
+					hNode.visible = true
+				hNode.position = heartCenterPos
+				hNode.rotation = Vector3.ZERO
+				hNode.scale = Vector3.ONE
+			else:
+				var crackU: float = smoothstep(123.92, 124.28, time)
+				var popPos: Vector3 = heartCenterPos + Vector3(hSide * 1.05 * crackU, 1.45 * crackU, hSide * 0.22 * crackU)
+				var flyStartT: float = 124.22 + (0.06 if hSide < 0.0 else 0.0)
+				var flyU: float = clampf((time - flyStartT) / 0.90, 0.0, 1.0)
+				var hcVis: bool = flyU < 0.995
+				if hNode.visible != hcVis:
+					hNode.visible = hcVis
+				if hcVis:
+					if flyU <= 0.0:
+						hNode.position = popPos
+						hNode.rotation = Vector3(0.18 * crackU, hSide * 0.16 * crackU, -hSide * 0.36 * crackU)
+						hNode.scale = Vector3.ONE
+					else:
+						var fEase: float = flyU * flyU * (2.4 - 1.4 * flyU)
+						var ctrlH: Vector3 = popPos.lerp(mouthInRoot, 0.44) + Vector3(hSide * 1.35, 3.85 + (0.85 if hSide > 0.0 else 0.0), hSide * 0.55)
+						var invH: float = 1.0 - fEase
+						hNode.position = invH * invH * popPos + 2.0 * invH * fEase * ctrlH + fEase * fEase * mouthInRoot
+						hNode.rotation = Vector3(0.18 + flyU * 3.1, hSide * (0.16 + flyU * 2.6), -hSide * (0.36 + flyU * 3.4))
+						var scH: float = maxf(0.02, 1.0 - smoothstep(0.58, 1.0, flyU) * 0.86)
+						hNode.scale = Vector3(scH, scH, scH)
 	for i: int in range(bits.size()):
-		bits[i].position.y = -4.8 + 10.24*smoothstep(125.41,126.97,time-i*0.13)
-	var jam: float = smoothstep(127.5,127.8,time)
-	lock.position.x = -2.4*(1.0-jam) - sin(PI*smoothstep(127.78,128.08,time))*0.39
+		var bT: float = time - float(i) * 0.13
+		if bT <= 125.41:
+			if _bitsStates[i] != 0:
+				bits[i].position.y = -4.8
+				_bitsStates[i] = 0
+		elif bT >= 126.97:
+			if _bitsStates[i] != 2:
+				bits[i].position.y = 5.44
+				_bitsStates[i] = 2
+		else:
+			bits[i].position.y = -4.8 + 10.24 * smoothstep(125.41, 126.97, bT)
+			_bitsStates[i] = 1
+	if time <= 127.5:
+		if _lockState != 0:
+			lock.position.x = -2.4
+			_lockState = 0
+	elif time >= 128.08:
+		if _lockState != 2:
+			lock.position.x = 0.0
+			_lockState = 2
+	else:
+		var jam: float = smoothstep(127.5, 127.8, time)
+		lock.position.x = -2.4 * (1.0 - jam) - sin(PI * smoothstep(127.78, 128.08, time)) * 0.39
+		_lockState = 1
 
 func makeArguments() -> void:
 	section("IllegalArguments",123.8,136.7)
@@ -1719,7 +2433,7 @@ func makeArguments() -> void:
 			ducts.beam(a,b,0.18,col)
 			ducts.beam(a-U*0.47,b-U*0.47,0.21,WINE)
 		var to: Vector3 = inside + axis * minf(0.44*length,0.47)
-		sockets.append({"entry":entry+axis*1.64,"node":node,"to":to,"start":t-1.29,"fault":fault,"side":side})
+		sockets.append({"entry":entry+axis*1.64,"node":node,"to":to,"start":t-1.29,"fault":fault,"side":side,"plugState":-1,"segState":-1,"fisState":-1})
 		if fault:
 			post(t,-side,1.47,1.13,1.24,WINE,RED,2.02)
 		if previous != Vector3.ZERO:
@@ -1746,21 +2460,75 @@ func makeArguments() -> void:
 func arguments(time: float) -> void:
 	for i: int in range(sockets.size()):
 		var d: Dictionary = sockets[i]
-		var t: float = time - d.start
-		var slide: float = smoothstep(0.0,0.47,t)
-		if d.fault:
-			slide -= 0.13*smoothstep(0.47,0.62,t) + sin(PI*smoothstep(0.47,0.81,t))*0.135
-		var plug: Node3D = d.node
-		plug.position = d.entry.lerp(d.to,slide)
-		plug.position.y -= 0.72*smoothstep(0.35,0.61,t) if not d.fault else 0.0
-		plug.rotation.y = 0.26 * d.side * smoothstep(0.4,0.58,t) if d.fault else 0.0
-		var cut: float = smoothstep(131.27,132.79,time - i*0.21)
-		segments[i].position.y = -cut*7.92
-		segments[i].rotation.z = -d.side*2.65*maxf(0.0,cut-0.22)
+		var t: float = time - float(d["start"])
+		var isFault: bool = bool(d["fault"])
+		var plugEnd: float = 0.81 if isFault else 0.61
+		var prevPlug: int = int(d["plugState"])
+		if t <= 0.0:
+			if prevPlug != 0:
+				var p0: Node3D = d["node"] as Node3D
+				p0.position = d["entry"] as Vector3
+				p0.rotation.y = 0.0
+				d["plugState"] = 0
+		elif t >= plugEnd:
+			if prevPlug != 2:
+				var p2: Node3D = d["node"] as Node3D
+				var finalSlide: float = 0.87 if isFault else 1.0
+				var pPos2: Vector3 = (d["entry"] as Vector3).lerp(d["to"] as Vector3, finalSlide)
+				if not isFault:
+					pPos2.y -= 0.72
+				p2.position = pPos2
+				p2.rotation.y = 0.26 * float(d["side"]) if isFault else 0.0
+				d["plugState"] = 2
+		else:
+			var slide: float = smoothstep(0.0, 0.47, t)
+			if isFault:
+				slide -= 0.13 * smoothstep(0.47, 0.62, t) + sin(PI * smoothstep(0.47, 0.81, t)) * 0.135
+			var plug: Node3D = d["node"] as Node3D
+			var pPos: Vector3 = (d["entry"] as Vector3).lerp(d["to"] as Vector3, slide)
+			if not isFault:
+				pPos.y -= 0.72 * smoothstep(0.35, 0.61, t)
+			plug.position = pPos
+			plug.rotation.y = 0.26 * float(d["side"]) * smoothstep(0.4, 0.58, t) if isFault else 0.0
+			d["plugState"] = 1
+		var segT: float = time - float(i) * 0.21
+		var prevSeg: int = int(d["segState"])
+		if segT <= 131.27:
+			if prevSeg != 0:
+				segments[i].position.y = 0.0
+				segments[i].rotation.z = 0.0
+				d["segState"] = 0
+		elif segT >= 132.79:
+			if prevSeg != 2:
+				segments[i].position.y = -7.92
+				segments[i].rotation.z = -float(d["side"]) * 2.65 * 0.78
+				d["segState"] = 2
+		else:
+			var cut: float = smoothstep(131.27, 132.79, segT)
+			segments[i].position.y = -cut * 7.92
+			segments[i].rotation.z = -float(d["side"]) * 2.65 * maxf(0.0, cut - 0.22)
+			d["segState"] = 1
 		if i < fissures.size():
-			var growth: float = smoothstep(131.18,131.65,time - i*0.12)
-			fissures[i].scale = Vector3(maxf(0.001,growth),0.06,maxf(0.001,growth))
-			fissures[i].visible = growth > 0.0
+			var fisT: float = time - float(i) * 0.12
+			var prevFis: int = int(d["fisState"])
+			if fisT <= 131.18:
+				if prevFis != 0:
+					fissures[i].visible = false
+					fissures[i].scale = Vector3(0.001, 0.06, 0.001)
+					d["fisState"] = 0
+			elif fisT >= 131.65:
+				if prevFis != 2:
+					fissures[i].visible = true
+					fissures[i].scale = Vector3(1.0, 0.06, 1.0)
+					d["fisState"] = 2
+			else:
+				var growth: float = smoothstep(131.18, 131.65, fisT)
+				var fVis: bool = growth > 0.0
+				if fissures[i].visible != fVis:
+					fissures[i].visible = fVis
+				var gSc: float = maxf(0.001, growth)
+				fissures[i].scale = Vector3(gSc, 0.06, gSc)
+				d["fisState"] = 1
 
 func makeCrash() -> void:
 	section("WindowFailure",130.4,150.5)
@@ -1823,7 +2591,7 @@ func makeCrash() -> void:
 				row.block(p+U*1.32,Vector3(0.62,0.23,0.45),PAPER)
 			var pin: Node3D = showMesh(chassis,"ClosingPins",row)
 			var alert: Node3D = slab(chassis,"FaultLamp",U*0.12-X*side*0.57,Vector3(0.35,0.08,4.61),RED)
-			drums.append({"mount":chassis,"pin":pin,"lamp":alert,"side":side,"time":t,"y":chassis.position.y,"index":i})
+			drums.append({"mount":chassis,"pin":pin,"lamp":alert,"side":side,"time":t,"y":chassis.position.y,"index":i,"pinState":-1,"lampState":-1,"mountState":-1})
 	for side: int in [-1,1]:
 		var p: Vector3 = edge(148.14,side,0.58)
 		var out: Relief = Relief.new()
@@ -1840,36 +2608,136 @@ func makeCrash() -> void:
 		magazine.append(showMesh(root,"CardHatch",cover,p+U*2.49))
 
 func collapse(time: float) -> void:
-	var blast: float = smoothstep(133.88,134.77,time)
-	for i: int in range(2):
-		var side: int = 2*i-1
-		cables[i].position.x = side*blast*2.36
-		cables[i].rotation.z = -side*1.43*blast
-		cables[i].rotation.x = blast*0.61
-		reels[i].rotation.x = -1.88*smoothstep(137.64,138.87,time)
-		reels[i].scale.z = 1.0 - 0.91*smoothstep(137.91,139.13,time)
-		magazine[i].rotation.z = -side*2.47*smoothstep(144.65,146.15,time)
-		magazine[i].visible = time < 148.78
+	if time <= 133.88:
+		if _crashCableState != 0:
+			for i: int in range(2):
+				cables[i].position.x = 0.0
+				cables[i].rotation.z = 0.0
+				cables[i].rotation.x = 0.0
+			_crashCableState = 0
+	elif time >= 134.77:
+		if _crashCableState != 2:
+			for i: int in range(2):
+				var side2: int = 2 * i - 1
+				cables[i].position.x = side2 * 2.36
+				cables[i].rotation.z = -side2 * 1.43
+				cables[i].rotation.x = 0.61
+			_crashCableState = 2
+	else:
+		var blast: float = smoothstep(133.88, 134.77, time)
+		for i: int in range(2):
+			var side: int = 2 * i - 1
+			cables[i].position.x = side * blast * 2.36
+			cables[i].rotation.z = -side * 1.43 * blast
+			cables[i].rotation.x = blast * 0.61
+		_crashCableState = 1
+	if time <= 137.64:
+		if _crashReelState != 0:
+			for i: int in range(2):
+				reels[i].rotation.x = 0.0
+				reels[i].scale.z = 1.0
+			_crashReelState = 0
+	elif time >= 139.13:
+		if _crashReelState != 2:
+			for i: int in range(2):
+				reels[i].rotation.x = -1.88
+				reels[i].scale.z = 0.09
+			_crashReelState = 2
+	else:
+		var rx: float = -1.88 * smoothstep(137.64, 138.87, time)
+		var sz: float = 1.0 - 0.91 * smoothstep(137.91, 139.13, time)
+		for i: int in range(2):
+			reels[i].rotation.x = rx
+			reels[i].scale.z = sz
+		_crashReelState = 1
+	if time <= 144.65:
+		if _crashMagState != 0:
+			for i: int in range(2):
+				magazine[i].rotation.z = 0.0
+				magazine[i].visible = true
+			_crashMagState = 0
+	elif time >= 148.78:
+		if _crashMagState != 3:
+			for i: int in range(2):
+				magazine[i].visible = false
+			_crashMagState = 3
+	elif time >= 146.15:
+		if _crashMagState != 2:
+			for i: int in range(2):
+				var sideM: int = 2 * i - 1
+				magazine[i].rotation.z = -sideM * 2.47
+				magazine[i].visible = true
+			_crashMagState = 2
+	else:
+		var magU: float = smoothstep(144.65, 146.15, time)
+		for i: int in range(2):
+			var sideM1: int = 2 * i - 1
+			magazine[i].rotation.z = -sideM1 * 2.47 * magU
+			if _crashMagState != 1:
+				magazine[i].visible = true
+		_crashMagState = 1
 	for d: Dictionary in drums:
-		var age: float = time - d.time
-		var rise: float = smoothstep(-1.12,-0.43,age)
-		d.pin.scale.y = 0.03+0.97*rise
-		d.pin.rotation.z = -d.side*(1.0-rise)*1.01
-		d.lamp.scale.z = 0.01+0.99*smoothstep(-0.32,0.58,age)
-		d.mount.position.y = d.y - 4.65*smoothstep(2.09,2.92,age) if d.index < 2 else d.y
+		var age: float = time - float(d["time"])
+		var prevPin: int = int(d["pinState"])
+		if age <= -1.12:
+			if prevPin != 0:
+				var pin0: Node3D = d["pin"] as Node3D
+				pin0.scale.y = 0.03
+				pin0.rotation.z = -float(d["side"]) * 1.01
+				d["pinState"] = 0
+		elif age >= -0.43:
+			if prevPin != 2:
+				var pin2: Node3D = d["pin"] as Node3D
+				pin2.scale.y = 1.0
+				pin2.rotation.z = 0.0
+				d["pinState"] = 2
+		else:
+			var rise: float = smoothstep(-1.12, -0.43, age)
+			var pin1: Node3D = d["pin"] as Node3D
+			pin1.scale.y = 0.03 + 0.97 * rise
+			pin1.rotation.z = -float(d["side"]) * (1.0 - rise) * 1.01
+			d["pinState"] = 1
+		var prevLamp: int = int(d["lampState"])
+		if age <= -0.32:
+			if prevLamp != 0:
+				(d["lamp"] as Node3D).scale.z = 0.01
+				d["lampState"] = 0
+		elif age >= 0.58:
+			if prevLamp != 2:
+				(d["lamp"] as Node3D).scale.z = 1.0
+				d["lampState"] = 2
+		else:
+			(d["lamp"] as Node3D).scale.z = 0.01 + 0.99 * smoothstep(-0.32, 0.58, age)
+			d["lampState"] = 1
+		var prevMount: int = int(d["mountState"])
+		if int(d["index"]) >= 2 or age <= 2.09:
+			if prevMount != 0:
+				(d["mount"] as Node3D).position.y = float(d["y"])
+				d["mountState"] = 0
+		elif age >= 2.92:
+			if prevMount != 2:
+				(d["mount"] as Node3D).position.y = float(d["y"]) - 4.65
+				d["mountState"] = 2
+		else:
+			(d["mount"] as Node3D).position.y = float(d["y"]) - 4.65 * smoothstep(2.09, 2.92, age)
+			d["mountState"] = 1
 
 func updateWorld(time: float) -> void:
 	if not _buildDone:
 		return
 	for cut: Dictionary in cuts:
-		cut.node.visible = time >= cut.from and time < cut.until
+		var wantVis: bool = time >= float(cut["from"]) and time < float(cut["until"])
+		var visInt: int = 1 if wantVis else 0
+		if int(cut["vis"]) != visInt:
+			cut["vis"] = visInt
+			(cut["node"] as Node3D).visible = wantVis
 	if time >= 41.0 and time < 52.92:
 		current(time)
 	if time >= 49.90 and time < 58.52:
 		dials(time)
 	elif not flipParapets.is_empty() and (prevUpdateTime < -99.0 or (prevUpdateTime >= 49.90 and prevUpdateTime < 58.52) or absf(time - prevUpdateTime) > 0.5):
 		updateFlipParapets(time)
-	if time >= 52.20 and time < 61.60 or time >= 103.2 and time < 112.92:
+	if (time >= 52.20 and time < 61.60) or (time >= 99.9 and time < 113.4):
 		updateUnion(time)
 	if time >= 57.8 and time < 76.40:
 		keysAndGlass(time)

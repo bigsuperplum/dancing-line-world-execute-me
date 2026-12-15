@@ -148,6 +148,48 @@ static func getBakedMilestoneSpec(cacheKey: String) -> Dictionary:
 		return (map as Dictionary)[cacheKey] as Dictionary
 	return {}
 
+static var _sharedAddFadeShader: Shader = null
+
+static func getSharedAddFadeShader() -> Shader:
+	if _sharedAddFadeShader != null:
+		return _sharedAddFadeShader
+	var sh: Shader = Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, blend_add, depth_draw_never, unshaded, fog_disabled;
+
+uniform float uColorMul = 1.0;
+uniform float uAlphaMul = 1.0;
+uniform float uAlphaMax = 1.0;
+uniform float uFadeStart = 46.0;
+uniform float uFadeEnd = 86.0;
+uniform float uUseCustomAlpha = 0.0;
+uniform vec3 uMixTint = vec3(1.0, 0.97, 0.86);
+uniform float uMixAmt = 0.0;
+uniform float uUseVertAlpha = 0.0;
+
+varying vec4 vCol;
+varying float vCustomA;
+
+void vertex() {
+	vCol = COLOR;
+	vCustomA = INSTANCE_CUSTOM.x;
+}
+
+void fragment() {
+	float aSrc = mix(mix(1.0, vCol.a, uUseVertAlpha), vCustomA, uUseCustomAlpha);
+	if (uUseCustomAlpha > 0.5 && aSrc <= 0.005) {
+		discard;
+	}
+	float distFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, length(VERTEX));
+	vec3 col = mix(vCol.rgb, uMixTint, uMixAmt);
+	ALBEDO = col * (uColorMul * aSrc) * distFade;
+	ALPHA = clamp(aSrc * uAlphaMul * distFade, 0.0, uAlphaMax);
+}
+"""
+	_sharedAddFadeShader = sh
+	return _sharedAddFadeShader
+
 static func getBakedAloneText(content: String, fontSize: int) -> Dictionary:
 	var res: Resource = _ensureTextMeshes()
 	if res == null:

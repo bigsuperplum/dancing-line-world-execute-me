@@ -1,5 +1,6 @@
 extends Node3D
 
+const WEMShared = preload("res://Levels/WorldExecuteMe/SharedShaders.gd")
 const ALONG: Vector3 = Vector3(0.7071067812, 0.0, 0.7071067812)
 const SIDE: Vector3 = Vector3(-0.7071067812, 0.0, 0.7071067812)
 const ROAD_BASIS: Basis = Basis(SIDE, Vector3.UP, -ALONG)
@@ -153,209 +154,21 @@ func buildUnitBlockMesh() -> ArrayMesh:
 	return st.commit()
 
 func createTileMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform float songTime = 0.0;
-uniform float beat = 0.0;
-
-varying vec2 vCellP;
-varying vec2 vLocalUv;
-varying float vKind;
-varying float vFlash;
-varying float vErase;
-varying float vTileT;
-varying float vOuterSide;
-
-float hash21(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
-float stroke(float v, float width, float aa) {
-	return 1.0 - smoothstep(width, width + aa, abs(v));
-}
-
-float gridLine(vec2 p, float pitch, float thickness, float aa) {
-	vec2 d = abs(fract(p / pitch + 0.5) - 0.5) * pitch;
-	return stroke(min(d.x, d.y), thickness, aa) * (1.0 - smoothstep(0.14, 0.45, aa / pitch));
-}
-
-void vertex() {
-	// INSTANCE_CUSTOM: x = tile center local-X (relative to road center), y = tile center along-meters (t * speed), z = selectFlash, w = eraseProg
-	// COLOR: r = tileW, g = tileL, b = tileT normalized, a = outerEdgeFlag
-	float tileW = max(COLOR.r * 2.0, 0.05);
-	float tileL = max(COLOR.g * 2.0, 0.05);
-	vCellP = vec2(INSTANCE_CUSTOM.x + VERTEX.x * tileW, INSTANCE_CUSTOM.y - VERTEX.z * tileL);
-	vLocalUv = UV;
-	vKind = UV2.y;
-	vFlash = INSTANCE_CUSTOM.z;
-	vErase = INSTANCE_CUSTOM.w;
-	vTileT = 119.0 + COLOR.b * 8.0;
-	vOuterSide = COLOR.a;
-}
-
-void fragment() {
-	float aa = clamp(length(fwidth(vCellP)) * 0.55, 0.008, 0.35);
-	float disMix = smoothstep(122.05, 122.65, vTileT);
-	vec3 base = mix(vec3(0.052, 0.115, 0.147), vec3(0.088, 0.068, 0.112), disMix);
-	vec3 pen = mix(vec3(0.38, 0.82, 0.88), vec3(0.76, 0.42, 0.54), disMix);
-	vec3 lightCol = mix(vec3(0.31, 0.68, 0.74), vec3(0.86, 0.34, 0.48), disMix);
-
-	// Match LyricSurface.gdshader 118.32..125.66 arrival blend from ISOLATION
-	float arrive = smoothstep(117.61, 118.32, songTime);
-	float aheadSteps = 0.0;
-	aheadSteps += smoothstep(111.88, 112.00, songTime);
-	aheadSteps += smoothstep(112.83, 112.95, songTime);
-	aheadSteps += smoothstep(113.78, 113.90, songTime);
-	aheadSteps += smoothstep(114.69, 114.81, songTime);
-	aheadSteps += smoothstep(115.64, 115.76, songTime);
-	aheadSteps += smoothstep(116.62, 116.74, songTime);
-	float aheadDrop = clamp(aheadSteps / 6.0, 0.0, 1.0);
-	vec3 aheadTone = aheadDrop < 0.5
-		? mix(vec3(0.71, 0.75, 0.80), vec3(0.41, 0.46, 0.54), aheadDrop * 2.0)
-		: mix(vec3(0.41, 0.46, 0.54), vec3(0.17, 0.22, 0.31), (aheadDrop - 0.5) * 2.0);
-
-	// Seamless 1.35m mosaic grid + subtle sub-cell memory ticks (matched to LyricSurface.gdshader)
-	vec2 mCell = floor(vCellP / 1.35);
-	float mTone = 0.85 + 0.30 * hash21(mCell);
-	base *= mix(1.0, mTone, 0.48);
-	float majorGrid = gridLine(vCellP, 1.35, 0.024, aa);
-	float subGrid = gridLine(vCellP, 0.675, 0.011, aa) * 0.22;
-	vec2 sCell = floor(vCellP / 0.675);
-	vec2 sOff = fract(vCellP / 0.675) - 0.5;
-	float cellBit = step(0.64, hash21(sCell + vec2(3.7, 9.1))) * (1.0 - smoothstep(0.09, 0.15, max(abs(sOff.x), abs(sOff.y))));
-	float ink = clamp(majorGrid * 0.34 + subGrid + cellBit * 0.14, 0.0, 1.0);
-
-	base = mix(aheadTone * aheadTone, base, arrive);
-	ink *= arrive;
-	lightCol *= arrive;
-
-	vec3 col = mix(base, pen, ink);
-	vec3 emit = col * 0.055;
-
-	// Outer rim matching LyricRoad wide plane border on outermost tiles
-	if (vKind < 0.5 && vOuterSide > 0.5) {
-		float edgeD = vOuterSide > 0.75 ? (1.0 - vLocalUv.x) : vLocalUv.x;
-		float outerRim = 1.0 - smoothstep(0.05, 0.17, edgeD);
-		col = mix(col, lightCol, outerRim * 0.55);
-		emit += lightCol * outerRim * 0.20;
-	}
-
-	if (vKind > 0.5) {
-		col = base * 0.34;
-		emit = base * 0.04;
-	}
-
-	// Erase selection border & hot crimson/coral disintegration glow
-	float boxEdge = max(abs(vLocalUv.x - 0.5), abs(vLocalUv.y - 0.5));
-	float selBorder = smoothstep(0.36, 0.46, boxEdge);
-	vec3 delCrimson = vec3(1.00, 0.22, 0.40);
-	vec3 delWarm = vec3(1.00, 0.52, 0.42);
-	float selAmt = clamp(vFlash, 0.0, 1.0);
-	float flyAmt = clamp(vErase, 0.0, 1.0);
-	vec3 delTint = mix(delCrimson, delWarm, flyAmt * 0.65);
-
-	col = mix(col, delTint, clamp(selAmt * (0.28 + 0.68 * selBorder) + flyAmt * 0.58, 0.0, 1.0));
-	emit += delTint * (selAmt * (0.35 + 1.15 * selBorder) + flyAmt * (0.65 + 0.45 * selBorder));
-
-	ALBEDO = col;
-	EMISSION = emit + lightCol * (0.04 * beat * arrive);
-	METALLIC = 0.025;
-	ROUGHNESS = mix(0.765, 0.30, max(selAmt, flyAmt));
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_ERASE_TILES)
 	return mat
 
 func createBlockMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform float songTime = 0.0;
-uniform float beat = 0.0;
-
-varying vec3 vCol;
-varying float vKind;
-varying float vFlash;
-varying float vErase;
-varying vec2 vUv;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vKind = UV2.y;
-	vFlash = INSTANCE_CUSTOM.z;
-	vErase = INSTANCE_CUSTOM.w;
-	vUv = UV;
-}
-
-void fragment() {
-	float arrive = smoothstep(117.61, 118.32, songTime);
-	vec3 baseCol = mix(vCol * 0.45, vCol, arrive);
-	float topLift = vKind < 0.5 ? 1.14 : 0.74;
-	vec3 col = baseCol * topLift;
-	float boxBorder = smoothstep(0.34, 0.46, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
-	vec3 delGlow = mix(vec3(1.00, 0.24, 0.44), vec3(1.00, 0.72, 0.44), vErase * 0.6);
-	float hi = clamp(vFlash * 0.85 + vErase * 0.65, 0.0, 1.0);
-	col = mix(col, delGlow, hi * (0.38 + 0.52 * boxBorder));
-	ALBEDO = col;
-	EMISSION = baseCol * (0.14 * arrive) + delGlow * (vFlash * (0.55 + 0.95 * boxBorder) + vErase * 0.78);
-	METALLIC = 0.14;
-	ROUGHNESS = mix(0.46, 0.20, hi);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_ERASE_BLOCKS)
 	return mat
 
 func createWaveMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_add, depth_draw_never, fog_disabled;
-
-uniform float songTime = 0.0;
-uniform float waveAlpha = 0.0;
-uniform float disMix = 0.0;
-
-varying vec2 vUv;
-varying float vRole;
-
-void vertex() {
-	vUv = UV;
-	vRole = UV2.y;
-}
-
-void fragment() {
-	float endFade = 1.0 - smoothstep(0.40, 0.50, abs(vUv.x - 0.5));
-	float scanFlicker = 0.86 + 0.14 * sin(vUv.x * 68.0 + songTime * 24.0);
-	float fogAtten = 1.0 - smoothstep(46.0, 82.0, length(VERTEX));
-	vec3 trailCol = mix(vec3(0.24, 0.94, 0.98), vec3(0.96, 0.36, 0.56), disMix);
-	vec3 frontCol = mix(vec3(1.00, 0.22, 0.44), vec3(1.00, 0.32, 0.34), disMix);
-	vec3 bladeTip = mix(vec3(0.45, 0.98, 1.00), vec3(1.00, 0.74, 0.52), disMix);
-	if (vRole < 0.5) {
-		// Ground sweep glow band: crimson front -> electric cyan (erase) / rose-crimson (disheartened) trail
-		float frontLine = exp(-pow((vUv.y - 0.18) / 0.09, 2.0));
-		float trail = smoothstep(0.05, 0.22, vUv.y) * (1.0 - smoothstep(0.22, 0.98, vUv.y));
-		vec3 col = mix(trailCol, frontCol, smoothstep(0.48, 0.16, vUv.y));
-		float a = (frontLine * 1.15 + trail * 0.48) * endFade * scanFlicker * waveAlpha * fogAtten;
-		ALBEDO = col * (1.35 + frontLine * 0.85) * fogAtten;
-		ALPHA = clamp(a, 0.0, 0.95);
-	} else {
-		// Upright crisp laser blade crest
-		float hFade = pow(1.0 - clamp(vUv.y, 0.0, 1.0), 1.6);
-		vec3 col = mix(frontCol, bladeTip, clamp(vUv.y * 1.15, 0.0, 1.0));
-		ALBEDO = col * 1.55 * fogAtten;
-		ALPHA = clamp(hFade * endFade * scanFlicker * waveAlpha * 0.88 * fogAtten, 0.0, 0.92);
-	}
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedUnshadedAddShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.ADD_ERASE_WAVE)
 	return mat
 
 func appendSideSpanTiles(row: int, sideSign: int, spanA: float, spanB: float, outerLeftEdge: bool, outerRightEdge: bool, tMid: float, rowLen: float, cMid: float, rowDeckY: float, carvedEdge: float, blockPalette: Array[Color], disPalette: Array[Color]) -> void:
@@ -713,134 +526,12 @@ func buildUnitCenteredCubeMesh() -> ArrayMesh:
 	return st.commit()
 
 func createMilestone60CutShader() -> Shader:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform vec3 originRef = vec3(2.0, 0.0, 0.0);
-uniform float roadSpeed = 9.899495;
-uniform float baseDeckY = -0.5;
-uniform float waveT = 118.0;
-uniform float voxelPitch = 0.42;
-uniform float songTime = 0.0;
-uniform vec3 baseAlbedo : source_color = vec3(0.79, 0.83, 0.87);
-uniform vec3 baseEmission : source_color = vec3(0.0, 0.0, 0.0);
-uniform float baseEmissionEnergy = 0.0;
-uniform float baseMetallic = 0.32;
-uniform float baseRoughness = 0.36;
-uniform float isCrimson = 0.0;
-
-varying vec3 vWorldPos;
-
-float hash31(vec3 p) {
-	return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453123);
-}
-
-void vertex() {
-	vWorldPos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-void fragment() {
-	vec3 alongDir = vec3(0.7071067812, 0.0, 0.7071067812);
-	vec3 sideDir = vec3(-0.7071067812, 0.0, 0.7071067812);
-	vec3 rel = vWorldPos - originRef;
-	vec3 rCoord = vec3(dot(rel, sideDir), vWorldPos.y - baseDeckY, dot(rel, alongDir));
-	vec3 cellIdx = floor(rCoord / voxelPitch);
-	float h = hash31(cellIdx);
-	float cellCenterT = (cellIdx.z + 0.5) * voxelPitch / roadSpeed;
-	float cutT = cellCenterT + (h - 0.5) * 0.044;
-	float remainT = cutT - waveT;
-	if (remainT <= 0.0) {
-		discard;
-	}
-
-	vec3 col = baseAlbedo;
-	vec3 emit = baseEmission * baseEmissionEnergy;
-	float rough = baseRoughness;
-	float metal = baseMetallic;
-
-	float pre = 1.0 - smoothstep(0.0, 0.072, remainT);
-	float hotEdge = 1.0 - smoothstep(0.0, 0.022, remainT);
-	float fragT = rCoord.z / roadSpeed;
-	float scanLine = exp(-pow((fragT - waveT) / 0.0072, 2.0)) * smoothstep(122.70, 122.86, waveT);
-	vec3 cellFrac = abs(fract(rCoord / voxelPitch) - 0.5);
-	float gridEdge = smoothstep(0.35, 0.47, max(max(cellFrac.x, cellFrac.y), cellFrac.z));
-
-	vec3 roseEdge = mix(vec3(0.96, 0.22, 0.46), vec3(1.00, 0.24, 0.36), isCrimson);
-	vec3 whiteHot = vec3(1.00, 0.78, 0.86);
-	vec3 laserCol = mix(roseEdge, whiteHot, clamp(hotEdge * 0.55 + scanLine * 0.58, 0.0, 1.0));
-
-	if (!FRONT_FACING) {
-		col = mix(col * 0.30, roseEdge * 0.55, clamp(0.18 + pre * 0.45, 0.0, 1.0));
-		emit += roseEdge * (0.14 + pre * 0.38);
-	} else if (pre > 0.001 || scanLine > 0.005) {
-		float blendAmt = clamp(pre * (0.16 + 0.56 * gridEdge) + hotEdge * 0.48 + scanLine * 0.45, 0.0, 1.0);
-		col = mix(col, laserCol, blendAmt);
-		emit += laserCol * (pre * (0.18 + 0.58 * gridEdge) + hotEdge * 0.72 + scanLine * 0.88);
-		rough = mix(rough, 0.26, clamp(pre + scanLine, 0.0, 1.0));
-		metal = mix(metal, 0.12, clamp(pre + scanLine, 0.0, 1.0));
-	}
-
-	ALBEDO = col;
-	EMISSION = emit;
-	METALLIC = metal;
-	ROUGHNESS = rough;
-}
-"""
-	return shader
+	return WEMShared.getSharedLitDiscardShader()
 
 func createMilestone60VoxelMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vBaseCol;
-varying float vCrimson;
-varying float vFlash;
-varying float vFly;
-varying float vMetal;
-varying float vRough;
-varying float vFaceKind;
-varying vec2 vUv;
-
-void vertex() {
-	vBaseCol = COLOR.rgb;
-	vCrimson = COLOR.a;
-	vFlash = INSTANCE_CUSTOM.x;
-	vFly = INSTANCE_CUSTOM.y;
-	vMetal = INSTANCE_CUSTOM.z;
-	vRough = INSTANCE_CUSTOM.w;
-	vFaceKind = UV2.y;
-	vUv = UV;
-}
-
-void fragment() {
-	// Decode MultiMesh sRGB instance color to linear so silver/slate/crimson cubes match scene lighting cleanly without white blowout.
-	vec3 linBase = pow(max(vBaseCol, vec3(0.0)), vec3(2.2));
-	float faceLift = vFaceKind < 0.5 ? 1.02 : 0.60;
-	vec3 col = linBase * faceLift;
-	float boxBorder = smoothstep(0.39, 0.47, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
-
-	vec3 silverRimCol = mix(vec3(0.95, 0.26, 0.48), vec3(1.00, 0.62, 0.74), clamp(vFlash * 0.65, 0.0, 1.0));
-	vec3 crimsonRimCol = mix(vec3(1.00, 0.24, 0.36), vec3(1.00, 0.54, 0.60), clamp(vFlash * 0.55, 0.0, 1.0));
-	vec3 rimCol = mix(silverRimCol, crimsonRimCol, vCrimson);
-
-	float rimBlend = clamp(boxBorder * (0.64 + 0.22 * vFlash) + vFlash * 0.16, 0.0, 1.0);
-	col = mix(col, rimCol, rimBlend);
-
-	vec3 baseEmit = mix(linBase * 0.04, vec3(0.82, 0.05, 0.13) * 0.36, vCrimson);
-	vec3 eraseEmit = rimCol * (boxBorder * (0.28 + 0.24 * (1.0 - vFly * 0.45)) + vFlash * (0.24 + 0.34 * boxBorder));
-
-	ALBEDO = col;
-	EMISSION = baseEmit + eraseEmit;
-	METALLIC = mix(vMetal, 0.10, clamp(rimBlend, 0.0, 1.0));
-	ROUGHNESS = mix(vRough, 0.30, clamp(vFlash * 0.6 + boxBorder * 0.4, 0.0, 1.0));
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_M60_VOXELS)
 	return mat
 
 func milestone60CutRoadT(worldPos: Vector3, voxelPitch: float) -> float:
@@ -1070,18 +761,19 @@ func ensureMilestone60Cached() -> bool:
 
 		var cutMat: ShaderMaterial = ShaderMaterial.new()
 		cutMat.shader = milestone60CutShader
-		cutMat.set_shader_parameter(&"originRef", originRef)
-		cutMat.set_shader_parameter(&"roadSpeed", roadSpeed)
-		cutMat.set_shader_parameter(&"baseDeckY", milestone60BaseDeckY)
-		cutMat.set_shader_parameter(&"waveT", float(road.ERASE_ZONE_START) - 1.0)
-		cutMat.set_shader_parameter(&"voxelPitch", vPitch)
-		cutMat.set_shader_parameter(&"songTime", 0.0)
-		cutMat.set_shader_parameter(&"baseAlbedo", albCol)
-		cutMat.set_shader_parameter(&"baseEmission", emCol)
-		cutMat.set_shader_parameter(&"baseEmissionEnergy", emEnergy)
-		cutMat.set_shader_parameter(&"baseMetallic", metVal)
-		cutMat.set_shader_parameter(&"baseRoughness", roughVal)
-		cutMat.set_shader_parameter(&"isCrimson", 1.0 if isCrimson else 0.0)
+		cutMat.set_shader_parameter(&"uMode", WEMShared.DISCARD_M60_CUT)
+		cutMat.set_shader_parameter(&"uOriginRef", originRef)
+		cutMat.set_shader_parameter(&"uRoadSpeed", roadSpeed)
+		cutMat.set_shader_parameter(&"uBaseDeckY", milestone60BaseDeckY)
+		cutMat.set_shader_parameter(&"uWaveT", float(road.ERASE_ZONE_START) - 1.0)
+		cutMat.set_shader_parameter(&"uVoxelPitch", vPitch)
+		cutMat.set_shader_parameter(&"uSongTime", 0.0)
+		cutMat.set_shader_parameter(&"uBaseAlbedo", albCol)
+		cutMat.set_shader_parameter(&"uBaseEmission", emCol)
+		cutMat.set_shader_parameter(&"uBaseEmissionEnergy", emEnergy)
+		cutMat.set_shader_parameter(&"uBaseMetallic", metVal)
+		cutMat.set_shader_parameter(&"uBaseRoughness", roughVal)
+		cutMat.set_shader_parameter(&"uIsCrimson", 1.0 if isCrimson else 0.0)
 		mi.material_override = cutMat
 		milestone60CutMats.append(cutMat)
 
@@ -1211,8 +903,8 @@ func updateMilestone60Erase(time: float) -> void:
 	if milestone60Label.visible != showSolid:
 		milestone60Label.visible = showSolid
 	for cutMat: ShaderMaterial in milestone60CutMats:
-		cutMat.set_shader_parameter(&"waveT", waveT)
-		cutMat.set_shader_parameter(&"songTime", time)
+		cutMat.set_shader_parameter(&"uWaveT", waveT)
+		cutMat.set_shader_parameter(&"uSongTime", time)
 
 	if not is_instance_valid(milestone60VoxelsMM):
 		m60OutsideSettled = not inWindow
@@ -1252,11 +944,11 @@ func updateWorld(time: float, beat: float) -> void:
 		return
 	ensureMouthCaches()
 	if is_instance_valid(tileMat):
-		tileMat.set_shader_parameter("songTime", time)
-		tileMat.set_shader_parameter("beat", beat)
+		tileMat.set_shader_parameter(&"uSongTime", time)
+		tileMat.set_shader_parameter(&"uBeat", beat)
 	if is_instance_valid(blockMat):
-		blockMat.set_shader_parameter("songTime", time)
-		blockMat.set_shader_parameter("beat", beat)
+		blockMat.set_shader_parameter(&"uSongTime", time)
+		blockMat.set_shader_parameter(&"uBeat", beat)
 
 	var waveT: float = float(road.eraseWaveTimeAt(time))
 	if is_instance_valid(waveView) and is_instance_valid(waveMat):
@@ -1267,9 +959,9 @@ func updateWorld(time: float, beat: float) -> void:
 			var waveSpan: float = float(road.eraseSheetHalfSpanAt(clampedWaveT))
 			var widthScale: float = maxf(0.45, (waveSpan + 0.35) / 6.75)
 			waveView.transform = Transform3D(ROAD_BASIS * Basis.from_scale(Vector3(widthScale, 1.0, 1.0)), road.sampleAt(clampedWaveT))
-			waveMat.set_shader_parameter("songTime", time)
-			waveMat.set_shader_parameter("waveAlpha", waveOn)
-			waveMat.set_shader_parameter("disMix", smoothstep(122.05, 122.65, clampedWaveT))
+			waveMat.set_shader_parameter(&"uSongTime", time)
+			waveMat.set_shader_parameter(&"uParamA", waveOn)
+			waveMat.set_shader_parameter(&"uParamB", smoothstep(122.05, 122.65, clampedWaveT))
 
 	if is_instance_valid(tilesMM):
 		var mmT: MultiMesh = tilesMM.multimesh

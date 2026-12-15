@@ -33,6 +33,9 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if not checkpointContainer.visible or not is_instance_valid(crownMeshRenderer):
 		return
+	if Player.instance != null and is_instance_valid(Player.instance):
+		if checkpointContainer.global_position.distance_squared_to(Player.instance.global_position) > 6400.0:
+			return
 	crownMeshRenderer.rotate_y(deg_to_rad(CROWN_ROTATION_SPEED_DEGREES) * delta)
 
 func _init_particles() -> void:

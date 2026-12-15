@@ -27,6 +27,11 @@ const COL_CRIMSON: Color = Color("ee354f")
 const COL_CORAL: Color = Color("f26862")
 const COL_CYAN: Color = Color("64edf2")
 const COL_ROSE: Color = Color("f288a4")
+const HIDDEN_XFORM: Transform3D = Transform3D(Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)), Vector3(0.0, -500.0, 0.0))
+
+static var _cachedArchShader: Shader = null
+static var _cachedGlassShader: Shader = null
+static var _cachedSculptureShader: Shader = null
 
 class ReliefBuilder:
 	var st: SurfaceTool
@@ -199,11 +204,39 @@ var laserSlotCursor: int = 0
 var ringSlotCursor: int = 0
 var glassSlotCursor: int = 0
 
+var prevPortalCount: int = 0
+var prevLaserCount: int = 0
+var prevRingCount: int = 0
+var prevGlassCount: int = 0
+
+var wingHidden: PackedByteArray = PackedByteArray()
+var wingLastColor: PackedColorArray = PackedColorArray()
+var wingHasColor: PackedByteArray = PackedByteArray()
+var shardHidden: PackedByteArray = PackedByteArray()
+var shardLastColor: PackedColorArray = PackedColorArray()
+var shardHasColor: PackedByteArray = PackedByteArray()
+
+var _anyMemoryVisible: bool = false
+var _roadBasisRx90: Basis = Basis.IDENTITY
+var _astroRadii: PackedFloat32Array = PackedFloat32Array([13.5, 18.8, 24.5])
+var _astroCols: Array[Color] = [COL_GOLD, COL_ICE, COL_PORCELAIN]
+var _cubeEdges: Array[Vector2i] = [
+	Vector2i(0, 1), Vector2i(2, 3), Vector2i(4, 5), Vector2i(6, 7),
+	Vector2i(0, 2), Vector2i(1, 3), Vector2i(4, 6), Vector2i(5, 7),
+	Vector2i(0, 4), Vector2i(1, 5), Vector2i(2, 6), Vector2i(3, 7),
+]
+var _lastExecPulse: float = -1.0
+var _lastRewindGlow: float = -1.0
+var _lastTrapMood: float = -1.0
+var _lastBeat: float = -1.0
+var _lastLaserEnergy: float = -1.0
+
 
 func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	name = "ExecutionEchoStage"
 	level = ownerLevel
 	road = ownerRoad
+	_roadBasisRx90 = ROAD_BASIS * Basis(Vector3.RIGHT, PI * 0.5)
 
 	archMaterial = createArchMaterial()
 	glassMaterial = createGlassMaterial()
@@ -277,7 +310,7 @@ func pulseBell(time: float, peakTime: float, halfWidth: float) -> float:
 
 
 func hideSlot(mm: MultiMesh, slotIdx: int) -> void:
-	mm.set_instance_transform(slotIdx, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+	mm.set_instance_transform(slotIdx, HIDDEN_XFORM)
 
 
 func setBeamSlot(mm: MultiMesh, slotIdx: int, a: Vector3, b: Vector3, thickX: float, thickY: float, col: Color) -> void:
@@ -319,6 +352,9 @@ func buildWingTerraces() -> void:
 			var heightY: float = 0.24 if tier == 0 else 0.34
 			var worldAnchor: Vector3 = originPt + SIDE * latPos + Vector3.DOWN * yDrop
 			var phase: float = hashFrac(float(idx) * 13.7 + float(side) * 2.3) * TAU
+			var baseCol: Color = COL_PORCELAIN if tier == 0 else COL_SLATE
+			if tCursor >= 172.0:
+				baseCol = baseCol.lerp(COL_NAVY if tier == 0 else COL_INK, smoothstep(171.85, 173.45, tCursor))
 			wingEntries.append({
 				"t": tCursor,
 				"side": side,
@@ -326,6 +362,7 @@ func buildWingTerraces() -> void:
 				"anchor": worldAnchor,
 				"size": Vector3(widthX, heightY, lenZ),
 				"phase": phase,
+				"baseCol": baseCol,
 			})
 		tCursor += 0.56 if tCursor < 170.0 else (0.54 if tCursor < 173.4 else 0.50)
 		idx += 1
@@ -335,6 +372,11 @@ func buildWingTerraces() -> void:
 	mm.use_colors = true
 	mm.mesh = buildChamferSlabMesh()
 	mm.instance_count = wingEntries.size()
+	wingHidden.resize(wingEntries.size())
+	wingHidden.fill(1)
+	wingLastColor.resize(wingEntries.size())
+	wingHasColor.resize(wingEntries.size())
+	wingHasColor.fill(0)
 	for wi: int in range(wingEntries.size()):
 		hideSlot(mm, wi)
 
@@ -571,6 +613,7 @@ func buildLaserBladesPool() -> void:
 	var mm: MultiMesh = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
+	mm.use_custom_data = true
 	mm.mesh = buildOctBeamMesh()
 	mm.instance_count = totalLaserSlots
 	for i: int in range(totalLaserSlots):
@@ -590,6 +633,7 @@ func buildEnergyRingsPool() -> void:
 	var mm: MultiMesh = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
+	mm.use_custom_data = true
 	mm.mesh = buildSlenderRingMesh()
 	mm.instance_count = totalEnergyRingSlots
 	for i: int in range(totalEnergyRingSlots):
@@ -622,6 +666,8 @@ func buildEchoShardsPool() -> void:
 			"size": sz,
 			"phase": hashFrac(float(i) * 53.9) * TAU,
 			"spin": 0.6 + hashFrac(float(i) * 71.3) * 1.4,
+			"baseCol": COL_PORCELAIN if (i % 3 == 0) else (COL_ICE if i % 3 == 1 else COL_GOLD),
+			"trapCol": COL_CRIMSON if (i % 2 == 0) else COL_SLATE,
 		})
 
 	var mm: MultiMesh = MultiMesh.new()
@@ -629,6 +675,11 @@ func buildEchoShardsPool() -> void:
 	mm.use_colors = true
 	mm.mesh = buildShardMesh()
 	mm.instance_count = shardEntries.size()
+	shardHidden.resize(shardEntries.size())
+	shardHidden.fill(1)
+	shardLastColor.resize(shardEntries.size())
+	shardHasColor.resize(shardEntries.size())
+	shardHasColor.fill(0)
 	for si: int in range(shardEntries.size()):
 		hideSlot(mm, si)
 
@@ -642,7 +693,8 @@ func buildEchoShardsPool() -> void:
 
 func updateWorld(time: float, beat: float) -> void:
 	var active: bool = time >= STAGE_MIN_TIME and time <= STAGE_MAX_TIME
-	visible = active
+	if visible != active:
+		visible = active
 	if not active:
 		return
 
@@ -657,13 +709,25 @@ func updateWorld(time: float, beat: float) -> void:
 	var rewindEnv: float = smoothstep(169.85, 170.45, time) * (1.0 - smoothstep(172.75, 173.35, time))
 	var trapEnv: float = smoothstep(173.15, 173.78, time) * (1.0 - smoothstep(175.85, 176.55, time))
 
-	archMaterial.set_shader_parameter(&"uExecPulse", execPulse)
-	archMaterial.set_shader_parameter(&"uRewindGlow", rewindEnv)
-	archMaterial.set_shader_parameter(&"uTrapMood", trapEnv)
-	archMaterial.set_shader_parameter(&"uBeat", beat)
-	glassMaterial.set_shader_parameter(&"uTrapShift", trapEnv)
-	glassMaterial.set_shader_parameter(&"uExecPulse", execPulse)
-	laserMaterial.set_shader_parameter(&"uEnergy", 0.72 + 0.28 * beat + 0.45 * execPulse)
+	if absf(execPulse - _lastExecPulse) > 0.0001:
+		_lastExecPulse = execPulse
+		archMaterial.set_shader_parameter(&"uExecPulse", execPulse)
+		glassMaterial.set_shader_parameter(&"uExecPulse", execPulse)
+	if absf(rewindEnv - _lastRewindGlow) > 0.0001:
+		_lastRewindGlow = rewindEnv
+		archMaterial.set_shader_parameter(&"uRewindGlow", rewindEnv)
+	if absf(trapEnv - _lastTrapMood) > 0.0001:
+		_lastTrapMood = trapEnv
+		archMaterial.set_shader_parameter(&"uTrapMood", trapEnv)
+		glassMaterial.set_shader_parameter(&"uTrapShift", trapEnv)
+	if absf(beat - _lastBeat) > 0.0001:
+		_lastBeat = beat
+		archMaterial.set_shader_parameter(&"uBeat", beat)
+	var laserEnergy: float = 0.72 + 0.28 * beat + 0.45 * execPulse
+	if absf(laserEnergy - _lastLaserEnergy) > 0.0001:
+		_lastLaserEnergy = laserEnergy
+		laserMaterial.set_shader_parameter(&"uColorMul", laserEnergy)
+		laserMaterial.set_shader_parameter(&"uAlphaMul", laserEnergy * 0.72)
 
 	portalSlotCursor = 0
 	laserSlotCursor = 0
@@ -678,51 +742,70 @@ func updateWorld(time: float, beat: float) -> void:
 	updateEnergyRings(time, beat, stageEnv, execPulse, rewindEnv, trapEnv)
 	updateEchoShards(time, beat, stageEnv, execPulse, rewindEnv, trapEnv)
 
-	# Hide any unused dynamic pool slots deterministically
+	# Hide only previously-used dynamic pool slots deterministically (demo-scrub safe: [prevCount, total) already hidden)
 	var pMM: MultiMesh = portalBeamsMM.multimesh
-	while portalSlotCursor < totalPortalBeamSlots:
-		hideSlot(pMM, portalSlotCursor)
-		portalSlotCursor += 1
+	for pi: int in range(portalSlotCursor, prevPortalCount):
+		pMM.set_instance_transform(pi, HIDDEN_XFORM)
+	prevPortalCount = portalSlotCursor
+	var pVis: bool = portalSlotCursor > 0
+	if portalBeamsMM.visible != pVis:
+		portalBeamsMM.visible = pVis
 
 	var lMM: MultiMesh = laserBladesMM.multimesh
-	while laserSlotCursor < totalLaserSlots:
-		hideSlot(lMM, laserSlotCursor)
-		laserSlotCursor += 1
+	for li: int in range(laserSlotCursor, prevLaserCount):
+		lMM.set_instance_transform(li, HIDDEN_XFORM)
+	prevLaserCount = laserSlotCursor
+	var lVis: bool = laserSlotCursor > 0
+	if laserBladesMM.visible != lVis:
+		laserBladesMM.visible = lVis
 
 	var rMM: MultiMesh = energyRingsMM.multimesh
-	while ringSlotCursor < totalEnergyRingSlots:
-		hideSlot(rMM, ringSlotCursor)
-		ringSlotCursor += 1
+	for ri: int in range(ringSlotCursor, prevRingCount):
+		rMM.set_instance_transform(ri, HIDDEN_XFORM)
+	prevRingCount = ringSlotCursor
+	var rVis: bool = ringSlotCursor > 0
+	if energyRingsMM.visible != rVis:
+		energyRingsMM.visible = rVis
 
 	var gMM: MultiMesh = glassAccentsMM.multimesh
-	while glassSlotCursor < totalGlassSlots:
-		hideSlot(gMM, glassSlotCursor)
-		glassSlotCursor += 1
+	for gi: int in range(glassSlotCursor, prevGlassCount):
+		gMM.set_instance_transform(gi, HIDDEN_XFORM)
+	prevGlassCount = glassSlotCursor
+	var gVis: bool = glassSlotCursor > 0
+	if glassAccentsMM.visible != gVis:
+		glassAccentsMM.visible = gVis
 
 
 func updateWingTerraces(time: float, beat: float, stageEnv: float, execPulse: float, rewindEnv: float, trapEnv: float) -> void:
 	var mm: MultiMesh = terraceWingsMM.multimesh
+	var endClip: float = 1.0 - smoothstep(175.35, 176.25, time)
+	var stageEndClip: float = stageEnv * endClip
+	var anyVis: bool = false
 	for i: int in range(wingEntries.size()):
 		var entry: Dictionary = wingEntries[i]
 		var wTime: float = float(entry["t"])
 		var dt: float = wTime - time
-		if dt > 5.8 or dt < -3.4:
-			hideSlot(mm, i)
+		if dt > 5.8 or dt < -3.4 or stageEndClip <= 0.005:
+			if wingHidden[i] == 0:
+				mm.set_instance_transform(i, HIDDEN_XFORM)
+				wingHidden[i] = 1
 			continue
+		var arrive: float = 1.0 - smoothstep(1.35, 3.35, dt)
+		var depart: float = 1.0 - smoothstep(1.40, 3.20, -dt)
+		var env: float = arrive * depart * stageEndClip
+		if env <= 0.005:
+			if wingHidden[i] == 0:
+				mm.set_instance_transform(i, HIDDEN_XFORM)
+				wingHidden[i] = 1
+			continue
+
+		anyVis = true
+		wingHidden[i] = 0
 		var side: int = int(entry["side"])
 		var tier: int = int(entry["tier"])
 		var phase: float = float(entry["phase"])
 		var sz: Vector3 = entry["size"] as Vector3
 		var baseAnchor: Vector3 = entry["anchor"] as Vector3
-
-		# Choreographed unfolding ahead of player, smooth exit behind & before E13
-		var arrive: float = 1.0 - smoothstep(1.35, 3.35, dt)
-		var depart: float = 1.0 - smoothstep(1.40, 3.20, -dt)
-		var endClip: float = 1.0 - smoothstep(175.35, 176.25, time)
-		var env: float = arrive * depart * stageEnv * endClip
-		if env <= 0.005:
-			hideSlot(mm, i)
-			continue
 
 		var unfold: float = 1.0 - arrive
 		var rollAngle: float = float(side) * (unfold * 0.78 + trapEnv * (0.42 if tier == 0 else 0.56))
@@ -735,18 +818,23 @@ func updateWingTerraces(time: float, beat: float, stageEnv: float, execPulse: fl
 		var finalPos: Vector3 = baseAnchor + Vector3.UP * bobY + ALONG * rewindSlide + SIDE * (float(side) * unfold * 1.15)
 		mm.set_instance_transform(i, Transform3D(finalBasis, finalPos))
 
-		var col: Color = COL_PORCELAIN if tier == 0 else COL_SLATE
-		if wTime >= 172.0:
-			col = col.lerp(COL_NAVY if tier == 0 else COL_INK, smoothstep(171.85, 173.45, wTime))
+		var col: Color = entry["baseCol"] as Color
 		if rewindEnv > 0.01 and wTime >= 169.8 and wTime <= 173.3:
 			col = col.lerp(COL_ICE, rewindEnv * 0.35)
 		if execPulse > 0.01 and absf(wTime - time) < 2.2:
 			col = col.lerp(COL_CRIMSON, execPulse * 0.42)
-		mm.set_instance_color(i, col)
+		if wingHasColor[i] == 0 or wingLastColor[i] != col:
+			wingHasColor[i] = 1
+			wingLastColor[i] = col
+			mm.set_instance_color(i, col)
+	if terraceWingsMM.visible != anyVis:
+		terraceWingsMM.visible = anyVis
 
 
 func updateMilestone80Framing(time: float, stageEnv: float) -> void:
 	# Harmonize MilestoneTab_80 (166.85s, radius 2.52m, deckY - 0.04) with a single recessed concentric turquoise-glass saucer halo
+	if time < 163.80 or time > 169.60:
+		return
 	var mVis: float = smoothstep(163.80, 165.00, time) * (1.0 - smoothstep(168.40, 169.60, time)) * stageEnv
 	if mVis <= 0.005:
 		return
@@ -762,21 +850,31 @@ func updateMilestone80Framing(time: float, stageEnv: float) -> void:
 
 
 func updateMemorySculptures(time: float, beat: float, stageEnv: float, execPulse: float) -> void:
+	var inWin1: bool = time >= 162.45 and time < 166.45
+	var inWin3: bool = time >= 169.75 and time <= 173.68
+	if not inWin1 and not inWin3:
+		if _anyMemoryVisible:
+			for entry0: Dictionary in memoryEntries:
+				var n0: MeshInstance3D = entry0["node"] as MeshInstance3D
+				if n0.visible:
+					n0.visible = false
+			_anyMemoryVisible = false
+		return
+
 	var gMM: MultiMesh = glassAccentsMM.multimesh
 	var lMM: MultiMesh = laserBladesMM.multimesh
 	var chronoDialWorld: Vector3 = chronoBasePos + Vector3.UP * 7.35
+	var anyNow: bool = false
 
 	for i: int in range(memoryEntries.size()):
 		var entry: Dictionary = memoryEntries[i]
 		var node: MeshInstance3D = entry["node"] as MeshInstance3D
 		var mat: ShaderMaterial = entry["mat"] as ShaderMaterial
-		var inAct1: bool = bool(entry["inAct1"])
+		var showAct1: bool = inWin1 and bool(entry["inAct1"])
 
-		var showAct1: bool = inAct1 and time >= 162.45 and time < 166.45
-		var showAct3: bool = time >= 169.75 and time <= 173.68
-
-		if not showAct1 and not showAct3:
-			node.visible = false
+		if not showAct1 and not inWin3:
+			if node.visible:
+				node.visible = false
 			continue
 
 		var baseScale: float = float(entry["scale"])
@@ -787,13 +885,16 @@ func updateMemorySculptures(time: float, beat: float, stageEnv: float, execPulse
 			var delFrac: float = smoothstep(delStart, delStart + 0.72, time)
 			var visVal: float = arrive * (1.0 - delFrac) * stageEnv
 			if visVal <= 0.005:
-				node.visible = false
+				if node.visible:
+					node.visible = false
 				continue
+			anyNow = true
 			var pos1: Vector3 = entry["pos1"] as Vector3
 			var s1: int = int(entry["s1"])
 			var hoverY: float = sin(time * 2.0 + float(i) * 1.9) * 0.14
 			var liftOff: float = delFrac * delFrac * 3.85
-			node.visible = true
+			if not node.visible:
+				node.visible = true
 			node.position = pos1 + Vector3.UP * (hoverY + liftOff) + SIDE * (float(s1) * delFrac * 0.90)
 			node.basis = ROAD_BASIS * Basis(Vector3.UP, (time - 163.0) * 0.42 * float(s1) + delFrac * 1.25)
 			node.scale = Vector3.ONE * (baseScale * arrive * (1.0 - delFrac * 0.68))
@@ -815,14 +916,17 @@ func updateMemorySculptures(time: float, beat: float, stageEnv: float, execPulse
 			var dissolveFrac: float = smoothstep(EXEC_TIME_3 + 0.28 + float(i) * 0.06, 173.62, time)
 			var visVal: float = rewIn * (1.0 - dissolveFrac) * stageEnv
 			if visVal <= 0.005:
-				node.visible = false
+				if node.visible:
+					node.visible = false
 				continue
+			anyNow = true
 			var pos3: Vector3 = entry["pos3"] as Vector3
 			var s3: int = int(entry["s3"])
 			var rewindArc: float = 1.0 - rewIn
 			var hoverY: float = sin(time * 2.1 + float(i) * 1.7) * 0.14
 			var flyOffset: Vector3 = Vector3.UP * (rewindArc * 4.40 + dissolveFrac * 3.10) + SIDE * (float(s3) * (rewindArc * 1.90 + dissolveFrac * 1.60)) + ALONG * (-rewindArc * 2.8)
-			node.visible = true
+			if not node.visible:
+				node.visible = true
 			node.position = pos3 + Vector3.UP * hoverY + flyOffset
 			node.basis = ROAD_BASIS * Basis(Vector3.UP, -(time - REWIND_START) * 0.55 * float(s3) + dissolveFrac * 1.45) * Basis(Vector3.RIGHT, dissolveFrac * 0.42)
 			node.scale = Vector3.ONE * (baseScale * rewIn * (1.0 - dissolveFrac * 0.72))
@@ -843,6 +947,7 @@ func updateMemorySculptures(time: float, beat: float, stageEnv: float, execPulse
 			if tetherEnv > 0.04 and laserSlotCursor < totalLaserSlots:
 				setBeamSlot(lMM, laserSlotCursor, node.position + Vector3.UP * 1.15, chronoDialWorld, 0.032 * tetherEnv, 0.032 * tetherEnv, COL_CYAN * (0.45 * tetherEnv))
 				laserSlotCursor += 1
+	_anyMemoryVisible = anyNow
 
 
 func updateChronometerArch(time: float, beat: float, stageEnv: float, execPulse: float) -> void:
@@ -850,8 +955,10 @@ func updateChronometerArch(time: float, beat: float, stageEnv: float, execPulse:
 	var clockIn: float = smoothstep(168.10, 169.35, time)
 	var clockOut: float = 1.0 - smoothstep(173.28, 174.02, time)
 	var visVal: float = clockIn * clockOut * stageEnv
-	chronoRoot.visible = visVal > 0.005
-	if not chronoRoot.visible:
+	var showClock: bool = visVal > 0.005
+	if chronoRoot.visible != showClock:
+		chronoRoot.visible = showClock
+	if not showClock:
 		return
 
 	var riseDrop: float = (1.0 - clockIn) * 6.5 + (1.0 - clockOut) * 5.2
@@ -1012,13 +1119,8 @@ func updatePortalsAndVaults(time: float, beat: float, stageEnv: float, execPulse
 					for vy: float in [-1.0, 1.0]:
 						for vx: float in [-1.0, 1.0]:
 							verts.append(cubeCenter + cubeRot * Vector3(vx * hC, vy * hC, vz * hC))
-				var edges: Array[Vector2i] = [
-					Vector2i(0, 1), Vector2i(2, 3), Vector2i(4, 5), Vector2i(6, 7),
-					Vector2i(0, 2), Vector2i(1, 3), Vector2i(4, 6), Vector2i(5, 7),
-					Vector2i(0, 4), Vector2i(1, 5), Vector2i(2, 6), Vector2i(3, 7),
-				]
 				var cubeCol: Color = COL_TURQUOISE.lerp(COL_CRIMSON, execPulse * 0.85)
-				for ed: Vector2i in edges:
+				for ed: Vector2i in _cubeEdges:
 					if portalSlotCursor < totalPortalBeamSlots:
 						setBeamSlot(pMM, portalSlotCursor, verts[ed.x], verts[ed.y], 0.07 * env, 0.07 * env, cubeCol)
 						portalSlotCursor += 1
@@ -1111,23 +1213,22 @@ func updateEnergyRings(time: float, beat: float, stageEnv: float, execPulse: flo
 	var rMM: MultiMesh = energyRingsMM.multimesh
 
 	# 1. Recovered & de-cluttered Sky Astrolabe Horizon Rings (3 vast concentric celestial rings, ZERO blunt pillars)
-	var astroVis: float = smoothstep(165.40, 166.90, time) * (1.0 - smoothstep(174.10, 175.35, time)) * stageEnv
-	if astroVis > 0.005:
-		var radii: PackedFloat32Array = PackedFloat32Array([13.5, 18.8, 24.5])
-		var ringCols: Array[Color] = [COL_GOLD, COL_ICE, COL_PORCELAIN]
-		var spinDir: float = -1.85 if (time >= REWIND_START and time <= REWIND_END) else 1.0
-		for ri: int in range(3):
-			if ringSlotCursor >= totalEnergyRingSlots:
-				break
-			var rVal: float = radii[ri] * (0.92 + 0.08 * astroVis)
-			var tiltX: float = deg_to_rad(52.0 + float(ri) * 14.0)
-			var tiltZ: float = deg_to_rad(-18.0 + float(ri) * 16.0)
-			var spinY: float = time * (0.18 - float(ri) * 0.04) * spinDir * (1.0 if ri % 2 == 0 else -1.0)
-			var rBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, tiltX) * Basis(Vector3.FORWARD, tiltZ) * Basis(Vector3.UP, spinY)
-			rMM.set_instance_transform(ringSlotCursor, Transform3D(rBasis.scaled(Vector3.ONE * rVal), astrolabeCenter))
-			var col: Color = ringCols[ri].lerp(COL_CRIMSON, execPulse * 0.55)
-			rMM.set_instance_color(ringSlotCursor, col * (0.58 * astroVis + 0.16 * beat))
-			ringSlotCursor += 1
+	if time >= 165.40 and time <= 175.35:
+		var astroVis: float = smoothstep(165.40, 166.90, time) * (1.0 - smoothstep(174.10, 175.35, time)) * stageEnv
+		if astroVis > 0.005:
+			var spinDir: float = -1.85 if (time >= REWIND_START and time <= REWIND_END) else 1.0
+			for ri: int in range(3):
+				if ringSlotCursor >= totalEnergyRingSlots:
+					break
+				var rVal: float = _astroRadii[ri] * (0.92 + 0.08 * astroVis)
+				var tiltX: float = deg_to_rad(52.0 + float(ri) * 14.0)
+				var tiltZ: float = deg_to_rad(-18.0 + float(ri) * 16.0)
+				var spinY: float = time * (0.18 - float(ri) * 0.04) * spinDir * (1.0 if ri % 2 == 0 else -1.0)
+				var rBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, tiltX) * Basis(Vector3.FORWARD, tiltZ) * Basis(Vector3.UP, spinY)
+				rMM.set_instance_transform(ringSlotCursor, Transform3D(rBasis.scaled(Vector3.ONE * rVal), astrolabeCenter))
+				var col: Color = _astroCols[ri].lerp(COL_CRIMSON, execPulse * 0.55)
+				rMM.set_instance_color(ringSlotCursor, col * (0.58 * astroVis + 0.16 * beat))
+				ringSlotCursor += 1
 
 	# 2. Execution shockwave halo pulses on Execution #1 (164.78s) and Execution #2 (169.23s)
 	for exSpec: Dictionary in execRingAnchors:
@@ -1140,8 +1241,7 @@ func updateEnergyRings(time: float, beat: float, stageEnv: float, execPulse: flo
 		var frac: float = clampf((dtEx + 0.15) / 1.20, 0.0, 1.0)
 		var ringR: float = float(exSpec["baseR"]) * lerpf(0.75, 2.35, frac)
 		var fade: float = sin(frac * PI) * stageEnv
-		var rBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, PI * 0.5)
-		rMM.set_instance_transform(ringSlotCursor, Transform3D(rBasis.scaled(Vector3.ONE * ringR), exSpec["pos"] as Vector3))
+		rMM.set_instance_transform(ringSlotCursor, Transform3D(_roadBasisRx90.scaled(Vector3.ONE * ringR), exSpec["pos"] as Vector3))
 		rMM.set_instance_color(ringSlotCursor, COL_CRIMSON * (1.15 * fade))
 		ringSlotCursor += 1
 
@@ -1150,7 +1250,7 @@ func updateEnergyRings(time: float, beat: float, stageEnv: float, execPulse: flo
 		var dialSc: float = chronoRoot.scale.x
 		var dialPos: Vector3 = chronoRoot.position + Vector3.UP * (7.35 * dialSc)
 		var haloR: float = 3.72 * dialSc * (1.0 + 0.04 * beat)
-		var haloBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, PI * 0.5) * Basis(Vector3.UP, -time * 0.75)
+		var haloBasis: Basis = _roadBasisRx90 * Basis(Vector3.UP, -time * 0.75)
 		var haloCol: Color = COL_CYAN.lerp(COL_GOLD, 0.25).lerp(COL_CRIMSON, smoothstep(EXEC_TIME_3 - 0.05, EXEC_TIME_3 + 0.12, time))
 		var haloAlpha: float = (0.35 + 0.55 * rewindEnv + 0.35 * execPulse) * stageEnv
 		rMM.set_instance_transform(ringSlotCursor, Transform3D(haloBasis.scaled(Vector3.ONE * haloR), dialPos))
@@ -1160,39 +1260,50 @@ func updateEnergyRings(time: float, beat: float, stageEnv: float, execPulse: flo
 	# 4. Act IV Outer Concentric Recursion Rings (expanding horizon tunnel hinting at infinite loop)
 	if trapEnv > 0.005:
 		var escFade: float = 1.0 - smoothstep(175.05, 175.72, time)
-		for ti: int in range(trapRingAnchors.size()):
-			if ringSlotCursor >= totalEnergyRingSlots:
-				break
-			var delay: float = float(ti) * 0.18
-			var ringIn: float = smoothstep(173.32 + delay, 173.92 + delay, time) * escFade
-			if ringIn <= 0.01:
-				continue
-			var rRad: float = (7.2 + float(ti) * 2.15) * (0.85 + 0.15 * ringIn + 0.04 * beat)
-			var rotZ: float = time * (0.42 if ti % 2 == 0 else -0.36) + float(ti) * 0.7
-			var rBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, PI * 0.5) * Basis(Vector3.UP, rotZ)
-			rMM.set_instance_transform(ringSlotCursor, Transform3D(rBasis.scaled(Vector3.ONE * rRad), trapRingAnchors[ti]))
-			var rCol: Color = COL_CRIMSON.lerp(COL_TURQUOISE, float(ti) / 4.0 * 0.45)
-			rMM.set_instance_color(ringSlotCursor, rCol * (0.42 * ringIn * trapEnv))
-			ringSlotCursor += 1
+		if escFade > 0.005:
+			for ti: int in range(trapRingAnchors.size()):
+				if ringSlotCursor >= totalEnergyRingSlots:
+					break
+				var delay: float = float(ti) * 0.18
+				var ringIn: float = smoothstep(173.32 + delay, 173.92 + delay, time) * escFade
+				if ringIn <= 0.01:
+					continue
+				var rRad: float = (7.2 + float(ti) * 2.15) * (0.85 + 0.15 * ringIn + 0.04 * beat)
+				var rotZ: float = time * (0.42 if ti % 2 == 0 else -0.36) + float(ti) * 0.7
+				var rBasis: Basis = _roadBasisRx90 * Basis(Vector3.UP, rotZ)
+				rMM.set_instance_transform(ringSlotCursor, Transform3D(rBasis.scaled(Vector3.ONE * rRad), trapRingAnchors[ti]))
+				var rCol: Color = COL_CRIMSON.lerp(COL_TURQUOISE, float(ti) / 4.0 * 0.45)
+				rMM.set_instance_color(ringSlotCursor, rCol * (0.42 * ringIn * trapEnv))
+				ringSlotCursor += 1
 
 
 func updateEchoShards(time: float, beat: float, stageEnv: float, execPulse: float, rewindEnv: float, trapEnv: float) -> void:
 	var mm: MultiMesh = echoShardsMM.multimesh
 	var endFade: float = 1.0 - smoothstep(175.55, 176.48, time)
+	var stageEndFade: float = stageEnv * endFade
+	var rotDir: float = -1.6 if rewindEnv > 0.2 else 1.0
+	var sizeMul: float = 1.0 + 0.18 * beat + 0.25 * execPulse
+	var anyVis: bool = false
 	for i: int in range(shardEntries.size()):
 		var entry: Dictionary = shardEntries[i]
 		var sTime: float = float(entry["t"])
 		var dt: float = sTime - time
-		if dt > 6.5 or dt < -3.2:
-			hideSlot(mm, i)
+		if dt > 6.5 or dt < -3.2 or stageEndFade <= 0.005:
+			if shardHidden[i] == 0:
+				mm.set_instance_transform(i, HIDDEN_XFORM)
+				shardHidden[i] = 1
 			continue
-		var env: float = (1.0 - smoothstep(3.2, 6.2, dt)) * (1.0 - smoothstep(1.2, 3.0, -dt)) * stageEnv * endFade
+		var env: float = (1.0 - smoothstep(3.2, 6.2, dt)) * (1.0 - smoothstep(1.2, 3.0, -dt)) * stageEndFade
 		if env <= 0.005:
-			hideSlot(mm, i)
+			if shardHidden[i] == 0:
+				mm.set_instance_transform(i, HIDDEN_XFORM)
+				shardHidden[i] = 1
 			continue
+		anyVis = true
+		shardHidden[i] = 0
 		var anchor: Vector3 = entry["anchor"] as Vector3
 		var side: float = float(entry["side"])
-		var sz: float = float(entry["size"]) * env * (1.0 + 0.18 * beat + 0.25 * execPulse)
+		var sz: float = float(entry["size"]) * env * sizeMul
 		var phase: float = float(entry["phase"])
 		var spin: float = float(entry["spin"])
 
@@ -1201,16 +1312,20 @@ func updateEchoShards(time: float, beat: float, stageEnv: float, execPulse: floa
 		var driftY: float = sin(time * 1.9 + phase) * 0.65 + execPulse * 0.75
 		var pullIn: float = -side * trapEnv * 1.35
 		var pos: Vector3 = anchor + ALONG * driftAlong + Vector3.UP * driftY + SIDE * pullIn
-		var rotDir: float = -1.6 if rewindEnv > 0.2 else 1.0
 		var rotB: Basis = Basis(Vector3.UP, time * spin * rotDir + phase) * Basis(Vector3.RIGHT, time * spin * 0.65 + phase)
-		mm.set_instance_transform(i, Transform3D(rotB.scaled(Vector3(sz, sz * 1.65, sz)), pos))
+		mm.set_instance_transform(i, Transform3D(Basis(rotB.x * sz, rotB.y * (sz * 1.65), rotB.z * sz), pos))
 
-		var col: Color = COL_PORCELAIN if (i % 3 == 0) else (COL_ICE if i % 3 == 1 else COL_GOLD)
+		var col: Color = entry["baseCol"] as Color
 		if trapEnv > 0.05:
-			col = col.lerp(COL_CRIMSON if i % 2 == 0 else COL_SLATE, trapEnv * 0.75)
+			col = col.lerp(entry["trapCol"] as Color, trapEnv * 0.75)
 		elif execPulse > 0.05:
 			col = col.lerp(COL_CRIMSON, execPulse * 0.72)
-		mm.set_instance_color(i, col)
+		if shardHasColor[i] == 0 or shardLastColor[i] != col:
+			shardHasColor[i] = 1
+			shardLastColor[i] = col
+			mm.set_instance_color(i, col)
+	if echoShardsMM.visible != anyVis:
+		echoShardsMM.visible = anyVis
 
 
 func buildMemoryMesh(id: int) -> ArrayMesh:
@@ -1411,8 +1526,9 @@ func buildShardMesh() -> ArrayMesh:
 
 
 func createArchMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
+	if _cachedArchShader == null:
+		var sh: Shader = Shader.new()
+		sh.code = """
 shader_type spatial;
 render_mode cull_back;
 
@@ -1449,14 +1565,16 @@ void fragment() {
 	EMISSION = col * (0.16 + 0.08 * uBeat) + rimTint * rimEmit;
 }
 """
+		_cachedArchShader = sh
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = _cachedArchShader
 	return mat
 
 
 func createGlassMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
+	if _cachedGlassShader == null:
+		var sh: Shader = Shader.new()
+		sh.code = """
 shader_type spatial;
 render_mode blend_mix, cull_disabled, depth_draw_opaque;
 
@@ -1482,39 +1600,27 @@ void fragment() {
 	ALPHA = clamp(0.46 + 0.34 * fres + 0.12 * uTrapShift, 0.0, 0.88);
 }
 """
+		_cachedGlassShader = sh
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = _cachedGlassShader
 	return mat
 
 
 func createLaserMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, blend_add, depth_draw_never, unshaded, fog_disabled;
-
-uniform float uEnergy = 0.85;
-
-varying vec3 vCol;
-
-void vertex() {
-	vCol = COLOR.rgb;
-}
-
-void fragment() {
-	float distFade = 1.0 - smoothstep(44.0, 84.0, length(VERTEX));
-	ALBEDO = vCol * uEnergy * distFade;
-	ALPHA = clamp(uEnergy * 0.72 * distFade, 0.0, 1.0);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMRuntimeCache.getSharedAddFadeShader()
+	mat.set_shader_parameter(&"uFadeStart", 44.0)
+	mat.set_shader_parameter(&"uFadeEnd", 84.0)
+	mat.set_shader_parameter(&"uColorMul", 0.85)
+	mat.set_shader_parameter(&"uAlphaMul", 0.85 * 0.72)
+	mat.set_shader_parameter(&"uAlphaMax", 1.0)
 	return mat
 
 
 func createSculptureShader() -> Shader:
-	var sh: Shader = Shader.new()
-	sh.code = """
+	if _cachedSculptureShader == null:
+		var sh: Shader = Shader.new()
+		sh.code = """
 shader_type spatial;
 render_mode cull_back;
 
@@ -1548,4 +1654,5 @@ void fragment() {
 	EMISSION = baseCol * uGlow + sliceEmit;
 }
 """
-	return sh
+		_cachedSculptureShader = sh
+	return _cachedSculptureShader

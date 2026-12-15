@@ -117,10 +117,11 @@ func _start_collection_effect() -> void:
 	aura.restart()
 	aura.emitting = true
 
-	collectionLightElapsed = 0.0
-	gemLight.omni_range = 4.0
-	gemLight.light_energy = COLLECTION_LIGHT_ENERGY
-	gemLight.visible = true
+	if not (OS.has_feature("web") and GraphicsQuality.qualityLevel <= 1):
+		collectionLightElapsed = 0.0
+		gemLight.omni_range = 4.0
+		gemLight.light_energy = COLLECTION_LIGHT_ENERGY
+		gemLight.visible = true
 
 func _update_sprirt(delta: float) -> void:
 	if not sprirtActive:
@@ -143,6 +144,9 @@ func _spawn_fragments() -> void:
 	for index: int in fragmentCount:
 		var fragment: RigidBody3D = FRAGMENT_SCENE.instantiate() as RigidBody3D
 		fragment.name = "GemFragment_%02d" % index
+		if OS.has_feature("web"):
+			fragment.collision_layer = 0
+			fragment.collision_mask = 0
 		fragmentParent.add_child(fragment)
 		spawnedFragments.append(fragment)
 		fragment.global_position = contentRoot.global_position
@@ -212,6 +216,9 @@ func _process(delta: float) -> void:
 			gemLight.visible = false
 	if not contentRoot.visible:
 		return
+	if Player.instance != null and is_instance_valid(Player.instance):
+		if contentRoot.global_position.distance_squared_to(Player.instance.global_position) > 6400.0:
+			return
 	contentRoot.rotate_y(delta * speed)
 
 func _reset_collection_effect() -> void:

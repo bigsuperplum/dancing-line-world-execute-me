@@ -205,6 +205,12 @@ var tailAlignSeq: int = 0
 var voidMaterializePairs: Array[Dictionary] = []
 var roadPerformPairs: Array[Dictionary] = []
 var tailRibbonAligner: Node
+var tailBatchMM: MultiMeshInstance3D = null
+var tailBatchCount: int = 0
+var tailBatchKnownChildren: int = 0
+var tailBatchPrevLineBody: RigidBody3D = null
+var tailBatchEntries: Array[Dictionary] = []
+var _lastArtDirIdx: int = 0
 var sunkenTerraceCount: int = 0
 var imageryPlazaCount: int = 0
 var autoCompleteCheckbox: CheckBox
@@ -241,6 +247,7 @@ var forceWebProfile: bool = false
 var cachedIsMobileWeb: int = -1
 var webPerfTelemetryEnabled: bool = false
 var webPerfTelemetryTimer: float = 0.0
+var webLastGdProcMs: float = 0.0
 var idleStartPageSnapped: bool = false
 var subjectNodes: Array[Node3D] = []
 var subjectStarts: PackedFloat32Array = PackedFloat32Array()
@@ -463,7 +470,7 @@ func _ready() -> void:
 	if needImmediateFullWorld:
 		buildRoute()
 	else:
-		# Interactive Web: build Chapter 1 opening synchronously so StartPage appears in ~2s,
+		# Interactive Web: build Chapter 1 opening synchronously so StartPage appears fast,
 		# then finish Chapters 2-8 + shader prewarm smoothly on StartPage BEFORE gameplay begins.
 		beginIncrementalBuildRoute()
 	player.global_position = START
@@ -472,6 +479,7 @@ func _ready() -> void:
 	tailRibbonAligner = TailRibbonAligner.new()
 	tailRibbonAligner.set("level", self)
 	add_child(tailRibbonAligner)
+	ensureTailBatchMM()
 	if isWebProfileActive():
 		prewarmWebAudioSamples()
 		if bgBuildComplete:
@@ -2301,6 +2309,7 @@ func prepareContinueAtTime(targetTime: float) -> void:
 	player.Speed = 0.0
 	player.linear_velocity = Vector3.ZERO
 	player.ClearPool()
+	resetTailBatchMM()
 	var pMesh: MeshInstance3D = player.get_node_or_null("MeshInstance3D") as MeshInstance3D
 	if is_instance_valid(pMesh):
 		pMesh.visible = true
@@ -2490,10 +2499,10 @@ func applyPerformanceProfile() -> void:
 				mvDirection.set("webSmartPostEnabled", true)
 				mvDirection.set("webMinimalPostEnabled", true)
 		elif q == 1:
-			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			RenderingServer.directional_shadow_atlas_set_size(512 if mobileWeb else 1024, true)
 			RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if mobileWeb else RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 			if light:
-				light.shadow_enabled = GraphicsQuality.shadowsEnabled
+				light.shadow_enabled = (not mobileWeb) and GraphicsQuality.shadowsEnabled
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 				light.directional_shadow_blend_splits = false
 				light.directional_shadow_max_distance = 36.0 if mobileWeb else 52.0
@@ -2505,7 +2514,7 @@ func applyPerformanceProfile() -> void:
 			if vp:
 				vp.scaling_3d_scale = 1.0
 			if camera:
-				camera.far = 145.0 if mobileWeb else 210.0
+				camera.far = 115.0 if mobileWeb else 210.0
 			if is_instance_valid(playerLight):
 				playerLight.visible = not mobileWeb
 			if mvDirection != null:
@@ -2719,11 +2728,20 @@ func loadArtDirection() -> void:
 		stage["camera"] = Vector4(float(shot[0]), float(shot[1]), float(shot[2]), float(shot[3]))
 		artDirections.append(stage)
 
+func artDirectionIndexAt(time: float) -> int:
+	var n: int = artDirections.size()
+	if n <= 1:
+		return 0
+	var idx: int = clampi(_lastArtDirIdx, 0, n - 1)
+	if time < float(artDirections[idx]["start"]):
+		idx = 0
+	while idx + 1 < n and time >= float(artDirections[idx + 1]["start"]):
+		idx += 1
+	_lastArtDirIdx = idx
+	return idx
+
 func artDirectionAt(time: float) -> Dictionary:
-	var index: int = 0
-	while index + 1 < artDirections.size() and time >= float(artDirections[index + 1]["start"]):
-		index += 1
-	return artDirections[index]
+	return artDirections[artDirectionIndexAt(time)]
 
 func computeRhythmState(time: float, voice: float) -> Dictionary:
 	var clampedVoice: float = clampf(voice, 0.0, 1.0)
@@ -5939,6 +5957,79 @@ func chooseSafeSideMilestoneXZ(floorPt: Vector3, preferredDir: Vector3, baseOffs
 			break
 	return bestPos
 
+func mergeStaticMilestoneTab(tabNode: Node3D) -> void:
+	var groups: Dictionary = {}
+	var orderedMats: Array[Material] = []
+	for child: Node in tabNode.get_children():
+		if not (child is MeshInstance3D):
+			continue
+		var mi: MeshInstance3D = child as MeshInstance3D
+		if mi.mesh == null or mi.material_override == null or mi.get_child_count() > 0:
+			continue
+		var mat: Material = mi.material_override
+		if not groups.has(mat):
+			groups[mat] = []
+			orderedMats.append(mat)
+		(groups[mat] as Array).append(mi)
+	var batchIdx: int = 0
+	for mat: Material in orderedMats:
+		var list: Array = groups[mat] as Array
+		if list.size() <= 1:
+			continue
+		var verts: PackedVector3Array = PackedVector3Array()
+		var norms: PackedVector3Array = PackedVector3Array()
+		var visRange: float = 0.0
+		var visMargin: float = 0.0
+		for rawMi: Variant in list:
+			var mi: MeshInstance3D = rawMi as MeshInstance3D
+			visRange = maxf(visRange, mi.visibility_range_end)
+			visMargin = maxf(visMargin, mi.visibility_range_end_margin)
+			var xf: Transform3D = mi.transform
+			var nBasis: Basis = xf.basis.inverse().transposed()
+			var mArrays: Array = mi.mesh.surface_get_arrays(0)
+			if mArrays.is_empty():
+				continue
+			var srcV: PackedVector3Array = mArrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+			var srcN: PackedVector3Array = mArrays[Mesh.ARRAY_NORMAL] as PackedVector3Array
+			var srcI: Variant = mArrays[Mesh.ARRAY_INDEX]
+			if srcI is PackedInt32Array and not (srcI as PackedInt32Array).is_empty():
+				var idxArr: PackedInt32Array = srcI as PackedInt32Array
+				var baseI: int = verts.size()
+				verts.resize(baseI + idxArr.size())
+				norms.resize(baseI + idxArr.size())
+				for k: int in range(idxArr.size()):
+					var vi: int = idxArr[k]
+					verts[baseI + k] = xf * srcV[vi]
+					norms[baseI + k] = (nBasis * srcN[vi]).normalized() if vi < srcN.size() else Vector3.UP
+			else:
+				var baseI: int = verts.size()
+				verts.resize(baseI + srcV.size())
+				norms.resize(baseI + srcV.size())
+				for k: int in range(srcV.size()):
+					verts[baseI + k] = xf * srcV[k]
+					norms[baseI + k] = (nBasis * srcN[k]).normalized() if k < srcN.size() else Vector3.UP
+		if verts.is_empty():
+			continue
+		var arr: Array = []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = verts
+		arr[Mesh.ARRAY_NORMAL] = norms
+		var mergedMesh: ArrayMesh = ArrayMesh.new()
+		mergedMesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var mergedView: MeshInstance3D = MeshInstance3D.new()
+		mergedView.name = "MergedTab_%d" % batchIdx
+		batchIdx += 1
+		mergedView.mesh = mergedMesh
+		mergedView.material_override = mat
+		mergedView.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mergedView.visibility_range_end = visRange
+		mergedView.visibility_range_end_margin = visMargin
+		tabNode.add_child(mergedView)
+		for rawMi2: Variant in list:
+			var oldMi: MeshInstance3D = rawMi2 as MeshInstance3D
+			tabNode.remove_child(oldMi)
+			oldMi.queue_free()
+
 func buildMilestones() -> void:
 	# Item 8: 9 bespoke 3D / obstacle hybrid milestone carriers (10%..90%), 2.4-3.4m tall, 0.16-0.28m thick, ZERO collision
 	percentageLabels.clear()
@@ -6315,6 +6406,7 @@ func buildMilestones() -> void:
 				labelWorldCenter = Vector3(anchorXZ.x, slabTopY90, anchorXZ.z) + terraceBasis90.z * (0.055 - targetDepth * 0.5)
 				crownExclusions.append({"center": Vector2(anchorXZ.x, anchorXZ.z), "radius": 2.4})
 
+		mergeStaticMilestoneTab(tabNode)
 		var textSpec: Dictionary = makeMilestoneTextSpec(fontRes, "%d%%" % percent, targetHeight, targetDepth)
 		var textMesh: Mesh = textSpec["mesh"] as Mesh
 		var textCenter: Vector3 = textSpec["center"]
@@ -6628,6 +6720,102 @@ func isFinalPyramidEntryLocked() -> bool:
 	var tookFinalTurn: bool = (nextTurn >= turns.size()) or (manualExpectedTurn >= turns.size())
 	return tookFinalTurn and is_instance_valid(player) and player._currentDirection == finalDirIdx
 
+const TAIL_BATCH_MAX: int = 128
+const TAIL_HIDDEN_XFORM: Transform3D = Transform3D(Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)), Vector3(0.0, -500.0, 0.0))
+
+func ensureTailBatchMM() -> void:
+	if is_instance_valid(tailBatchMM) or not is_instance_valid(player) or player.mesh == null or headMaterial == null:
+		return
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = player.mesh
+	mm.instance_count = TAIL_BATCH_MAX
+	mm.visible_instance_count = 0
+	tailBatchMM = MultiMeshInstance3D.new()
+	tailBatchMM.name = "PlayerTailBatchMM"
+	tailBatchMM.multimesh = mm
+	tailBatchMM.material_override = headMaterial
+	tailBatchMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if isMobileWeb() else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	tailBatchMM.custom_aabb = AABB(Vector3(-4000.0, -500.0, -4000.0), Vector3(8000.0, 1000.0, 8000.0))
+	add_child(tailBatchMM)
+	tailBatchEntries.resize(TAIL_BATCH_MAX)
+	resetTailBatchMM()
+
+func resetTailBatchMM() -> void:
+	tailBatchCount = 0
+	tailBatchKnownChildren = 0
+	tailBatchPrevLineBody = null
+	if is_instance_valid(tailBatchMM) and tailBatchMM.multimesh != null:
+		tailBatchMM.multimesh.visible_instance_count = 0
+	for i: int in range(tailBatchEntries.size()):
+		tailBatchEntries[i] = {}
+
+func _alignSingleTailBody(body: RigidBody3D, tailMesh: MeshInstance3D, isActiveLine: bool) -> void:
+	if not body.freeze:
+		body.visible = true
+		if body.has_meta("batchSlot"):
+			var oldSlot: int = int(body.get_meta("batchSlot"))
+			if oldSlot >= 0 and oldSlot < TAIL_BATCH_MAX and is_instance_valid(tailBatchMM):
+				tailBatchMM.multimesh.set_instance_transform(oldSlot, TAIL_HIDDEN_XFORM)
+				tailBatchEntries[oldSlot] = {}
+			body.remove_meta("batchSlot")
+		var rawFwd: Vector3 = body.basis * Vector3.BACK
+		var fwdXZ: Vector2 = Vector2(rawFwd.x, rawFwd.z)
+		fwdXZ = fwdXZ.normalized() if fwdXZ.length_squared() > 0.0001 else Vector2(1.0, 0.0)
+		body.set_meta("startXZ", Vector2(body.position.x, body.position.z))
+		body.set_meta("forwardXZ", fwdXZ)
+		body.set_meta("tailSeq", tailAlignSeq)
+		body.set_meta("alignedHorizLen", -1.0)
+		tailAlignSeq += 1
+		body.linear_velocity = Vector3.ZERO
+		body.angular_velocity = Vector3.ZERO
+		body.freeze = true
+		tailMesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if isMobileWeb() else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	if not body.has_meta("startXZ") or not body.has_meta("forwardXZ"):
+		return
+	var startXZ: Vector2 = body.get_meta("startXZ")
+	var forwardXZ: Vector2 = body.get_meta("forwardXZ")
+	var horizLen: float = 0.0
+	if isActiveLine:
+		horizLen = maxf(0.0, (Vector2(player.global_position.x, player.global_position.z) - startXZ).dot(forwardXZ))
+	else:
+		horizLen = tailMesh.scale.z
+		if is_equal_approx(float(body.get_meta("alignedHorizLen", -1.0)), horizLen) and body.has_meta("batchSlot") and (songTime < 206.65 or songTime > 207.2):
+			return
+	if horizLen < 0.0005:
+		return
+	var endXZ: Vector2 = startXZ + forwardXZ * horizLen
+	var bias: float = float(int(body.get_meta("tailSeq", 0)) % 2) * 0.0004
+	var surf0: Dictionary = floorSurfaceAt(Vector3(startXZ.x, 0.0, startXZ.y))
+	var deckY: float = float(surf0["position"].y) if not surf0.is_empty() else (plateauHeightAt(songTime) - 0.5)
+	if surf0.is_empty() or mvGameplay.keyOffset < 0.0:
+		var surf1: Dictionary = floorSurfaceAt(Vector3(endXZ.x, 0.0, endXZ.y))
+		if not surf1.is_empty():
+			var endY: float = headHeight(Vector3(endXZ.x, 0.0, endXZ.y), surf1) - 0.5
+			deckY = endY if surf0.is_empty() else maxf(deckY, endY)
+	var p0: Vector3 = Vector3(startXZ.x, deckY + 0.5 + bias, startXZ.y)
+	var zAxis: Vector3 = Vector3(forwardXZ.x, 0.0, forwardXZ.y).normalized()
+	var xAxis: Vector3 = Vector3.UP.cross(zAxis)
+	xAxis = xAxis.normalized() if xAxis.length_squared() > 0.0001 else Vector3.RIGHT
+	var bodyXform: Transform3D = Transform3D(Basis(xAxis, Vector3.UP, zAxis), p0)
+	body.global_transform = bodyXform
+	tailMesh.scale = Vector3(1.0, 1.0, horizLen)
+	tailMesh.position = Vector3(0.0, 0.0, horizLen * 0.5)
+	if not isActiveLine:
+		body.set_meta("alignedHorizLen", horizLen)
+		if is_instance_valid(tailBatchMM) and tailBatchMM.multimesh != null:
+			var slot: int = int(body.get_meta("batchSlot", -1))
+			if slot < 0 or slot >= TAIL_BATCH_MAX:
+				slot = tailBatchCount % TAIL_BATCH_MAX
+				tailBatchCount += 1
+				tailBatchMM.multimesh.visible_instance_count = mini(tailBatchCount, TAIL_BATCH_MAX)
+				body.set_meta("batchSlot", slot)
+			var instXform: Transform3D = bodyXform * Transform3D(Basis.from_scale(Vector3(1.0, 1.0, horizLen)), Vector3(0.0, 0.0, horizLen * 0.5))
+			var stTime: float = (Vector3(startXZ.x, 0.0, startXZ.y) - START).dot(SPINE_DIR) / (SPEED * SPINE_DIR.x)
+			tailBatchEntries[slot] = {"body": body, "startTime": stTime, "xform": instXform, "hidden": false}
+			tailBatchMM.multimesh.set_instance_transform(slot, instXform)
+			tailMesh.visible = false
+
 func alignTailRibbon() -> void:
 	if (not running and not endingSequenceActive) or not is_instance_valid(player):
 		return
@@ -6636,60 +6824,45 @@ func alignTailRibbon() -> void:
 		holder = get_node_or_null("PlayerTailHolder") as Node3D
 	if not is_instance_valid(holder):
 		return
-	for child: Node in holder.get_children():
-		var body: RigidBody3D = child as RigidBody3D
-		if body == null or not is_instance_valid(body):
-			continue
-		var tailMesh: MeshInstance3D = body.get_node_or_null("TailMesh") as MeshInstance3D
-		if tailMesh == null or not tailMesh.visible:
-			continue
-		if not body.freeze:
-			body.visible = true
-			var rawFwd: Vector3 = body.basis * Vector3.BACK
-			var fwdXZ: Vector2 = Vector2(rawFwd.x, rawFwd.z)
-			fwdXZ = fwdXZ.normalized() if fwdXZ.length_squared() > 0.0001 else Vector2(1.0, 0.0)
-			body.set_meta("startXZ", Vector2(body.position.x, body.position.z))
-			body.set_meta("forwardXZ", fwdXZ)
-			body.set_meta("tailSeq", tailAlignSeq)
-			body.set_meta("alignedHorizLen", -1.0)
-			tailAlignSeq += 1
-			body.linear_velocity = Vector3.ZERO
-			body.angular_velocity = Vector3.ZERO
-			body.freeze = true
-		if not body.has_meta("startXZ") or not body.has_meta("forwardXZ"):
-			continue
-		var startXZ: Vector2 = body.get_meta("startXZ")
-		var forwardXZ: Vector2 = body.get_meta("forwardXZ")
-		if songTime >= 169.225 and songTime < 176.0:
-			var startTime: float = (Vector3(startXZ.x,0.0,startXZ.y)-START).dot(SPINE_DIR)/(SPEED*SPINE_DIR.x)
-			body.visible = tailMesh == player.line or startTime >= lerpf(163.72,169.45,smoothstep(169.225,170.10,songTime))
-		var horizLen: float = 0.0
-		if tailMesh == player.line:
-			horizLen = maxf(0.0, (Vector2(player.global_position.x, player.global_position.z) - startXZ).dot(forwardXZ))
-		else:
-			horizLen = tailMesh.scale.z
-			if is_equal_approx(float(body.get_meta("alignedHorizLen", -1.0)), horizLen) and (songTime < 206.65 or songTime > 207.2):
+	var childCount: int = holder.get_child_count()
+	if childCount == 0:
+		if tailBatchCount > 0 or tailBatchKnownChildren > 0:
+			resetTailBatchMM()
+		return
+	if childCount < tailBatchKnownChildren:
+		resetTailBatchMM()
+	var activeLine: MeshInstance3D = player.line if is_instance_valid(player.line) else null
+	var activeBody: RigidBody3D = activeLine.get_parent() as RigidBody3D if activeLine != null else null
+	if is_instance_valid(tailBatchPrevLineBody) and tailBatchPrevLineBody != activeBody:
+		var prevMesh: MeshInstance3D = tailBatchPrevLineBody.get_node_or_null("TailMesh") as MeshInstance3D
+		if prevMesh != null and prevMesh.visible:
+			_alignSingleTailBody(tailBatchPrevLineBody, prevMesh, false)
+	tailBatchPrevLineBody = activeBody
+	if childCount != tailBatchKnownChildren or (songTime >= 206.65 and songTime <= 207.2):
+		for child: Node in holder.get_children():
+			var body: RigidBody3D = child as RigidBody3D
+			if body == null or not is_instance_valid(body):
 				continue
-		if horizLen < 0.0005:
-			continue
-		var endXZ: Vector2 = startXZ + forwardXZ * horizLen
-		var bias: float = float(int(body.get_meta("tailSeq", 0)) % 2) * 0.0004
-		var surf0: Dictionary = floorSurfaceAt(Vector3(startXZ.x, 0.0, startXZ.y))
-		var deckY: float = float(surf0["position"].y) if not surf0.is_empty() else (plateauHeightAt(songTime) - 0.5)
-		if surf0.is_empty() or mvGameplay.keyOffset < 0.0:
-			var surf1: Dictionary = floorSurfaceAt(Vector3(endXZ.x, 0.0, endXZ.y))
-			if not surf1.is_empty():
-				var endY: float = headHeight(Vector3(endXZ.x, 0.0, endXZ.y), surf1) - 0.5
-				deckY = endY if surf0.is_empty() else maxf(deckY, endY)
-		var p0: Vector3 = Vector3(startXZ.x, deckY + 0.5 + bias, startXZ.y)
-		var zAxis: Vector3 = Vector3(forwardXZ.x, 0.0, forwardXZ.y).normalized()
-		var xAxis: Vector3 = Vector3.UP.cross(zAxis)
-		xAxis = xAxis.normalized() if xAxis.length_squared() > 0.0001 else Vector3.RIGHT
-		body.global_transform = Transform3D(Basis(xAxis, Vector3.UP, zAxis), p0)
-		tailMesh.scale = Vector3(1.0, 1.0, horizLen)
-		tailMesh.position = Vector3(0.0, 0.0, horizLen * 0.5)
-		if tailMesh != player.line:
-			body.set_meta("alignedHorizLen", horizLen)
+			var tm: MeshInstance3D = body.get_node_or_null("TailMesh") as MeshInstance3D
+			if tm == null:
+				continue
+			var isAct: bool = tm == activeLine
+			if isAct or tm.visible or not body.freeze or (songTime >= 206.65 and songTime <= 207.2):
+				_alignSingleTailBody(body, tm, isAct)
+		tailBatchKnownChildren = childCount
+	elif activeBody != null and activeLine != null and activeLine.visible:
+		_alignSingleTailBody(activeBody, activeLine, true)
+	if songTime >= 169.225 and songTime < 176.0 and is_instance_valid(tailBatchMM) and tailBatchMM.multimesh != null:
+		var eraseCut: float = lerpf(163.72, 169.45, smoothstep(169.225, 170.10, songTime))
+		var visLim: int = mini(tailBatchCount, TAIL_BATCH_MAX)
+		for sIdx: int in range(visLim):
+			var rec: Dictionary = tailBatchEntries[sIdx]
+			if rec.is_empty():
+				continue
+			var shouldHide: bool = float(rec["startTime"]) < eraseCut
+			if shouldHide != bool(rec["hidden"]):
+				rec["hidden"] = shouldHide
+				tailBatchMM.multimesh.set_instance_transform(sIdx, TAIL_HIDDEN_XFORM if shouldHide else (rec["xform"] as Transform3D))
 
 func performTurn(snapToChart: bool = true) -> void:
 	var cueIndex: int = nextTurn if snapToChart else -1
@@ -8068,9 +8241,9 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 		else:
 			mvStory.updateWorld(songTime, player.global_position, delta, voice)
 		storyShot = mvStory.cameraState(songTime)
-	var visualTheme: Dictionary = artDirectionAt(songTime)
+	var themeIndex: int = artDirectionIndexAt(songTime)
+	var visualTheme: Dictionary = artDirections[themeIndex]
 	var mvShot: Dictionary = mvDirection.cameraState(songTime)
-	var themeIndex: int = artDirections.find(visualTheme)
 	var previousTheme: Dictionary = artDirections[maxi(0, themeIndex - 1)]
 	var transitionSpan: float = 2.8 if absf(float(visualTheme["start"]) - 131.29) < 0.2 else 2.2
 	var transition: float = smoothstep(float(visualTheme["start"]), float(visualTheme["start"]) + transitionSpan, songTime)
@@ -8387,7 +8560,17 @@ func updateCinematic(delta: float, _chapter: int, voice: float) -> void:
 			rebuildDemoTrailBeforeTime(demoTrailAnchorTime)
 	for index: int in jumpPadVisuals:
 		var record: Dictionary = jumpRecords[index]
-		var elapsed: float = songTime - float(record["launch_song_time"]) if record["launched"] else -1.0
+		if not bool(record["launched"]):
+			if bool(record.get("_lightRest", false)):
+				continue
+			record["_lightRest"] = true
+			jumpPadVisuals[index].updateLight(-1.0)
+			continue
+		var elapsed: float = songTime - float(record["launch_song_time"])
+		if elapsed > 1.8 and bool(record.get("_lightDone", false)):
+			continue
+		record["_lightRest"] = false
+		record["_lightDone"] = elapsed > 1.8
 		jumpPadVisuals[index].updateLight(elapsed)
 	if is_instance_valid(mvArchitecture):
 		if mvArchAcceptsRhythm:
@@ -8528,6 +8711,21 @@ func ensureWebPrewarmRig() -> void:
 		else:
 			webPrewarmOmniLight = null
 
+func normalizeWebStandardMaterial(sm3: StandardMaterial3D, shadowsActive: bool) -> void:
+	if not isWebProfileActive() or sm3 == null:
+		return
+	if not shadowsActive and sm3.disable_receive_shadows:
+		sm3.disable_receive_shadows = false
+	if not sm3.vertex_color_use_as_albedo and sm3.vertex_color_is_srgb:
+		sm3.vertex_color_is_srgb = false
+	if sm3.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL and sm3.albedo_texture == null and sm3.blend_mode == BaseMaterial3D.BLEND_MODE_MIX and sm3.billboard_mode == BaseMaterial3D.BILLBOARD_DISABLED:
+		if not sm3.emission_enabled:
+			sm3.emission_enabled = true
+			sm3.emission = Color.BLACK
+			sm3.emission_energy_multiplier = 0.0
+		if sm3.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED and sm3.cull_mode == BaseMaterial3D.CULL_BACK:
+			sm3.cull_mode = BaseMaterial3D.CULL_DISABLED
+
 func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
 	if not is_instance_valid(rootNode) or not is_instance_valid(camera) or DisplayServer.get_name() == "headless":
 		return
@@ -8543,7 +8741,17 @@ func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
 		if n is GeometryInstance3D:
 			var g: GeometryInstance3D = n as GeometryInstance3D
 			var castsShadow: bool = shadowsActive and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var isMM: bool = n is MultiMeshInstance3D
+			var isMM: bool = (n is MultiMeshInstance3D) or (n is CPUParticles3D)
+			var mmUseCol: bool = false
+			var mmUseCust: bool = false
+			if n is MultiMeshInstance3D:
+				var mmiChk: MultiMeshInstance3D = n as MultiMeshInstance3D
+				if mmiChk.multimesh != null:
+					mmUseCol = mmiChk.multimesh.use_colors
+					mmUseCust = mmiChk.multimesh.use_custom_data
+			elif n is CPUParticles3D:
+				mmUseCol = true
+				mmUseCust = true
 			var mats: Array[Material] = []
 			if g.material_override != null:
 				mats.append(g.material_override)
@@ -8554,31 +8762,48 @@ func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
 						var sMat: Material = mi.get_active_material(sIdx)
 						if sMat != null:
 							mats.append(sMat)
-			elif isMM:
+			elif n is MultiMeshInstance3D:
 				var mmiNode: MultiMeshInstance3D = n as MultiMeshInstance3D
 				if mmiNode.multimesh != null and mmiNode.multimesh.mesh != null:
 					for sIdx: int in range(mmiNode.multimesh.mesh.get_surface_count()):
 						var sMat: Material = mmiNode.multimesh.mesh.surface_get_material(sIdx)
 						if sMat != null:
 							mats.append(sMat)
+			elif n is CPUParticles3D:
+				var cpuP: CPUParticles3D = n as CPUParticles3D
+				if cpuP.mesh != null:
+					for sIdx: int in range(cpuP.mesh.get_surface_count()):
+						var sMat: Material = cpuP.mesh.surface_get_material(sIdx)
+						if sMat != null:
+							mats.append(sMat)
 			for mat: Material in mats:
 				if mat is ShaderMaterial:
 					var sm: ShaderMaterial = mat as ShaderMaterial
 					if sm.shader != null:
-						var key: String = "%d_%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0, 1 if castsShadow else 0]
+						var key: String = "%d_%d_%d_%d_%d" % [sm.shader.get_rid().get_id(), 1 if isMM else 0, 1 if castsShadow else 0, 1 if mmUseCol else 0, 1 if mmUseCust else 0]
 						if not webPrewarmSeenShaders.has(key):
 							webPrewarmSeenShaders[key] = true
-							webPrewarmQueue.append({"mat": sm, "shadow": castsShadow, "isMM": isMM, "lit": isMaterialLitForPrewarm(sm)})
+							webPrewarmQueue.append({"mat": sm, "shadow": castsShadow, "isMM": isMM, "mmCol": mmUseCol, "mmCust": mmUseCust, "lit": isMaterialLitForPrewarm(sm)})
 				elif mat is StandardMaterial3D:
 					var sm3: StandardMaterial3D = mat as StandardMaterial3D
-					var stdKey: String = "%d_%d_%d_%d_%d_%d_%d" % [
+					normalizeWebStandardMaterial(sm3, shadowsActive)
+					var stdKey: String = "%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d" % [
 						int(sm3.shading_mode),
 						int(sm3.transparency),
 						1 if sm3.emission_enabled else 0,
 						1 if sm3.vertex_color_use_as_albedo else 0,
+						1 if sm3.vertex_color_is_srgb else 0,
 						1 if sm3.no_depth_test else 0,
 						1 if sm3.albedo_texture != null else 0,
 						1 if isMM else 0,
+						int(sm3.blend_mode),
+						int(sm3.billboard_mode),
+						1 if sm3.disable_fog else 0,
+						int(sm3.cull_mode),
+						int(sm3.depth_draw_mode),
+						1 if sm3.disable_receive_shadows else 0,
+						1 if mmUseCol else 0,
+						1 if mmUseCust else 0,
 					]
 					if not webPrewarmSeenStd.has(stdKey):
 						webPrewarmSeenStd[stdKey] = true
@@ -8592,7 +8817,7 @@ func queueWebShaderPrewarmFrom(rootNode: Node) -> void:
 								prewarmedMeshShadow = true
 								webPrewarmSeenStd["__mesh_shadow"] = true
 								wantShadow = true
-						webPrewarmQueue.append({"mat": sm3, "shadow": wantShadow, "isMM": isMM, "lit": isMaterialLitForPrewarm(sm3)})
+						webPrewarmQueue.append({"mat": sm3, "shadow": wantShadow, "isMM": isMM, "mmCol": mmUseCol, "mmCust": mmUseCust, "lit": isMaterialLitForPrewarm(sm3)})
 		for ch: Node in n.get_children():
 			stack.append(ch)
 
@@ -8607,17 +8832,33 @@ func startWebShaderPrewarm() -> void:
 	webPrewarmBatchIndex = 0
 	webPrewarmTotalBatches = 0
 	queueWebShaderPrewarmFrom(self)
-	for fadeShade: int in [int(BaseMaterial3D.SHADING_MODE_PER_PIXEL), int(BaseMaterial3D.SHADING_MODE_UNSHADED)]:
-		var fKey: String = "%d_%d_1_0_0_0_0" % [fadeShade, int(BaseMaterial3D.TRANSPARENCY_ALPHA)]
+	for dynPath: String in [
+		"res://#Template/[Resources]/GemFragment.tscn",
+		"res://#Template/[Resources]/Dust.tscn",
+		"res://#Template/[Resources]/DeathParticle.tscn",
+	]:
+		if ResourceLoader.exists(dynPath):
+			var dynPacked: PackedScene = load(dynPath) as PackedScene
+			if dynPacked != null:
+				var dynInst: Node = dynPacked.instantiate()
+				if dynInst != null:
+					queueWebShaderPrewarmFrom(dynInst)
+					dynInst.free()
+	for fadeVcol: int in [0, 1]:
+		var fKey: String = "%d_%d_1_%d_%d_0_0_0_0_0_0_%d_0_0_0_0" % [int(BaseMaterial3D.SHADING_MODE_PER_PIXEL), int(BaseMaterial3D.TRANSPARENCY_ALPHA), fadeVcol, fadeVcol, int(BaseMaterial3D.CULL_DISABLED)]
 		if not webPrewarmSeenStd.has(fKey):
 			webPrewarmSeenStd[fKey] = true
 			var synth: StandardMaterial3D = StandardMaterial3D.new()
-			synth.shading_mode = fadeShade as BaseMaterial3D.ShadingMode
+			synth.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 			synth.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			synth.cull_mode = BaseMaterial3D.CULL_DISABLED
 			synth.emission_enabled = true
+			synth.emission = Color.BLACK
+			synth.emission_energy_multiplier = 0.0
+			synth.vertex_color_use_as_albedo = fadeVcol == 1
+			synth.vertex_color_is_srgb = fadeVcol == 1
 			synth.albedo_color = Color(1.0, 1.0, 1.0, 0.5)
-			webPrewarmQueue.append({"mat": synth, "shadow": false, "isMM": false, "lit": fadeShade != int(BaseMaterial3D.SHADING_MODE_UNSHADED)})
+			webPrewarmQueue.append({"mat": synth, "shadow": false, "isMM": false, "lit": true})
 
 	# Single-pass parallel-chunked shader prewarm (Godot 4.7.2 gl_compatibility uses uniform light loops
 	# so omni=0 and omni=1 share identical WebGL programs; LyricSurface is already compiled on Frame 0).
@@ -8646,7 +8887,7 @@ func startWebShaderPrewarm() -> void:
 
 	for hItem: Dictionary in heavyItems:
 		webPrewarmBatches.append({"items": [hItem], "post": false})
-	var chunkSize: int = 8 if isMobileWeb() else 18
+	var chunkSize: int = 3 if isMobileWeb() else 18
 	var idx: int = 0
 	while idx < lightItems.size():
 		var batch: Array[Dictionary] = []
@@ -8685,6 +8926,29 @@ func stepWebShaderPrewarm() -> void:
 	webPrewarmBatchIndex += 1
 	webPrewarmFramesLeft = (webPrewarmTotalBatches - webPrewarmBatchIndex) + 1
 	if bool(batchDict["post"]):
+		ensureWebPrewarmRig()
+		webPrewarmBatchContainer = Node3D.new()
+		webPrewarmBatchContainer.name = "PrewarmBatch_LabelSprite"
+		webPrewarmRig.add_child(webPrewarmBatchContainer)
+		var l3d: Label3D = Label3D.new()
+		l3d.text = "A"
+		l3d.pixel_size = 0.0002
+		l3d.shaded = false
+		l3d.double_sided = true
+		l3d.position = Vector3(0.0, 0.0, 0.0)
+		webPrewarmBatchContainer.add_child(l3d)
+		var l3dLit: Label3D = Label3D.new()
+		l3dLit.text = "A"
+		l3dLit.pixel_size = 0.0002
+		l3dLit.shaded = true
+		l3dLit.double_sided = true
+		l3dLit.position = Vector3(0.002, 0.0, 0.0)
+		webPrewarmBatchContainer.add_child(l3dLit)
+		var sp3d: Sprite3D = Sprite3D.new()
+		sp3d.texture = preload("res://#Template/[Textures]/CrownInside.png")
+		sp3d.pixel_size = 0.0001
+		sp3d.position = Vector3(-0.002, 0.0, 0.0)
+		webPrewarmBatchContainer.add_child(sp3d)
 		if is_instance_valid(mvDirection):
 			mvDirection.set("forcePrewarmPost", true)
 			if mvDirectionAcceptsRhythm:
@@ -8709,13 +8973,17 @@ func stepWebShaderPrewarm() -> void:
 		if isMM:
 			var mm: MultiMesh = MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
-			mm.use_colors = true
-			mm.use_custom_data = true
+			var uCol: bool = bool(entry.get("mmCol", false))
+			var uCust: bool = bool(entry.get("mmCust", false))
+			mm.use_colors = uCol
+			mm.use_custom_data = uCust
 			mm.mesh = webPrewarmMesh
 			mm.instance_count = 1
 			mm.set_instance_transform(0, Transform3D.IDENTITY)
-			mm.set_instance_color(0, Color.WHITE)
-			mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+			if uCol:
+				mm.set_instance_color(0, Color.WHITE)
+			if uCust:
+				mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
 			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
 			mmi.multimesh = mm
 			mmi.material_override = mat
@@ -8763,11 +9031,11 @@ func finishWebShaderPrewarm(markCompleted: bool = true) -> void:
 func getWebPrepareStatusText() -> String:
 	if not bgBuildComplete:
 		var pct: int = clampi(int(round(float(bgBuildStep) * 10.0)), 5, 95)
-		return "PREPARING STAGE %d%%..." % pct
+		return "正在准备关卡 %d%%..." % pct
 	if isWebShaderPrewarmActive():
-		return "WARMING SHADERS %d/%d..." % [mini(webPrewarmBatchIndex, webPrewarmTotalBatches), maxi(1, webPrewarmTotalBatches)]
+		return "正在预热着色器 %d/%d..." % [mini(webPrewarmBatchIndex, webPrewarmTotalBatches), maxi(1, webPrewarmTotalBatches)]
 	if not isWebMusicReady():
-		return "LOADING AUDIO..."
+		return "正在加载音频..."
 	return ""
 
 func requestStart(auto: bool = false) -> void:
@@ -8825,6 +9093,7 @@ func begin() -> void:
 	player.global_position = introStart
 	PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
 	player.ClearPool()
+	resetTailBatchMM()
 	var introYaw: float = rad_to_deg(atan2(introDirection.x, introDirection.z))
 	player._currentDirection = 0
 	player.rotation_degrees = Vector3(0.0, introYaw, 0.0)
@@ -9049,6 +9318,7 @@ func seekTo(time: float, clearExistingTail: bool = true) -> void:
 	if clearExistingTail:
 		cameraTarget = player.global_position + Vector3(6.0, 0.0, 6.0)
 		player.ClearPool()
+		resetTailBatchMM()
 		if player.allowCreateTail:
 			player.CreateTail()
 	if running:
@@ -9157,6 +9427,7 @@ func resumeFromRevive() -> void:
 	syncHeading()
 	PhysicsServer3D.body_set_state(player.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, player.global_transform)
 	player.ClearPool()
+	resetTailBatchMM()
 	player.CreateTail()
 	player.emitGameEvent(1)
 	songTime = reviveSongTime
@@ -9241,16 +9512,17 @@ func updateWebPerfTelemetry(delta: float) -> void:
 		warmTag = " bg:%d" % bgBuildStep
 	elif isWebShaderPrewarmActive():
 		warmTag = " pw:%d/%d" % [webPrewarmBatchIndex, webPrewarmTotalBatches]
-	var lineStr: String = "c:%.1f p:%.1f dc:%d t:%.2f q:%d%s%s" % [procMs, physMs, dc, songTime, GraphicsQuality.qualityLevel, warmTag, driftStr]
+	var lineStr: String = "c:%.1f gd:%.1f p:%.1f dc:%d t:%.2f q:%d%s%s" % [procMs, webLastGdProcMs, physMs, dc, songTime, GraphicsQuality.qualityLevel, warmTag, driftStr]
 	JavaScriptBridge.eval("window.__wemPerf = %s;" % JSON.stringify(lineStr), true)
 
 func _process(delta: float) -> void:
+	var _gdT0: int = Time.get_ticks_usec() if webPerfTelemetryEnabled else 0
 	if isWebProfileActive() and not running and not paused and not demoModeActive and not isChartStudioOpen():
 		if not bgBuildComplete:
 			if bgStartFramesWaited < 2 and not counting:
 				bgStartFramesWaited += 1
 			else:
-				stepBackgroundWorldBuild(35000 if counting else 20000)
+				stepBackgroundWorldBuild(250000)
 				if bgBuildComplete and not webShaderPrewarmCompleted:
 					startWebShaderPrewarm()
 		elif isWebShaderPrewarmActive():
@@ -9414,6 +9686,8 @@ func _process(delta: float) -> void:
 	if not capturePath.is_empty() and not captureDone and ((captureTime <= 0.0 and not running) or (running and songTime > captureTime + 2.0)):
 		captureDone = true
 		call_deferred("saveCapture")
+	if webPerfTelemetryEnabled:
+		webLastGdProcMs = float(Time.get_ticks_usec() - _gdT0) / 1000.0
 
 func changeChapter(index: int) -> void:
 	if not edgeMaterial:
@@ -9861,6 +10135,7 @@ func resetLevelInPlace(auto: bool = false) -> void:
 	player.Speed = 0.0
 	player.linear_velocity = Vector3.ZERO
 	player.ClearPool()
+	resetTailBatchMM()
 	var pMesh: MeshInstance3D = player.get_node_or_null("MeshInstance3D") as MeshInstance3D
 	if is_instance_valid(pMesh):
 		pMesh.visible = true
@@ -10329,6 +10604,7 @@ func enterStudioPreviewMode() -> void:
 		player.Speed = 0.0
 		player.linear_velocity = Vector3.ZERO
 		player.ClearPool()
+		resetTailBatchMM()
 		var pMesh: MeshInstance3D = player.get_node_or_null("MeshInstance3D") as MeshInstance3D
 		if is_instance_valid(pMesh):
 			pMesh.visible = true
@@ -10905,6 +11181,7 @@ func scrubDemoTo(targetSec: float, resumePlayback: bool = false) -> void:
 
 	rebuildDemoTrailBeforeTime(clamped)
 	player.ClearPool()
+	resetTailBatchMM()
 	if airIdx < 0 and player.allowCreateTail and resumePlayback and not demoPaused and not demoScrubbing:
 		player.CreateTail()
 
@@ -11283,6 +11560,7 @@ func rebuildDynamic3DWorldInPlace() -> void:
 	if is_instance_valid(player):
 		player.gravity_scale = 1.0
 		player.ClearPool()
+		resetTailBatchMM()
 
 	worldArt = load("res://Levels/WorldExecuteMe/WorldArt.gd").new()
 	worldArt.name = "WorldArt"
@@ -11443,6 +11721,7 @@ func endStudioSegmentPlaytest(endTimeSec: float) -> void:
 		player.Speed = 0.0
 		player.linear_velocity = Vector3.ZERO
 		player.ClearPool()
+		resetTailBatchMM()
 		var pMesh: MeshInstance3D = player.get_node_or_null("MeshInstance3D") as MeshInstance3D
 		if is_instance_valid(pMesh):
 			pMesh.visible = true

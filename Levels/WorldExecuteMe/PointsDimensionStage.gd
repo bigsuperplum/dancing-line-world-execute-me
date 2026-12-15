@@ -1,6 +1,7 @@
 extends Node3D
 
 const CompassArc = preload("res://Levels/WorldExecuteMe/CompassArcCorridor.gd")
+const WEMShared = preload("res://Levels/WorldExecuteMe/SharedShaders.gd")
 
 const ALONG: Vector3 = Vector3(0.7071067812, 0.0, 0.7071067812)
 const SIDE: Vector3 = Vector3(-0.7071067812, 0.0, 0.7071067812)
@@ -75,8 +76,77 @@ var dimSparksMM: MultiMeshInstance3D
 var lastEvalTime: float = -999.0
 var lastEvalBeat: float = -999.0
 
+const HIDDEN_TRANSFORM: Transform3D = Transform3D(
+	Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)),
+	Vector3(0.0, -50.0, 0.0)
+)
+
+var _ptWasHidden: PackedByteArray = PackedByteArray()
+var _ptBaseSettled: PackedByteArray = PackedByteArray()
+var _ptBaseCustomZero: PackedByteArray = PackedByteArray()
+var _ptReticlePlaced: PackedByteArray = PackedByteArray()
+var _ptReticleSettled: PackedByteArray = PackedByteArray()
+
+var _wallBodies: Array[StaticBody3D] = []
+var _wallTLock: PackedFloat32Array = PackedFloat32Array()
+var _wallMinLock: float = INF
+var _wallMaxLock: float = -INF
+var _wallAllState: int = -1
+
+var _beadTurn: PackedFloat32Array = PackedFloat32Array()
+var _beadSideCode: PackedFloat32Array = PackedFloat32Array()
+var _beadGlowActive: PackedByteArray = PackedByteArray()
+
+var _strutState: PackedByteArray = PackedByteArray()
+var _strutGrowMode: PackedByteArray = PackedByteArray()
+var _strutTStart: PackedFloat32Array = PackedFloat32Array()
+var _strutTEnd: PackedFloat32Array = PackedFloat32Array()
+var _strutGlow: PackedFloat32Array = PackedFloat32Array()
+var _strutRole: PackedFloat32Array = PackedFloat32Array()
+var _strutSegLen: PackedFloat32Array = PackedFloat32Array()
+var _strutLastGlow: PackedFloat32Array = PackedFloat32Array()
+var _strutLastFlash: PackedFloat32Array = PackedFloat32Array()
+var _strutPA: PackedVector3Array = PackedVector3Array()
+var _strutDelta: PackedVector3Array = PackedVector3Array()
+var _strutMid: PackedVector3Array = PackedVector3Array()
+var _strutXScaled: PackedVector3Array = PackedVector3Array()
+var _strutYScaled: PackedVector3Array = PackedVector3Array()
+var _strutZAxis: PackedVector3Array = PackedVector3Array()
+var _strutFullTransform: Array[Transform3D] = []
+var _dimStrutsMinStart: float = INF
+var _dimStrutsMaxEnd: float = -INF
+var _dimStrutsAllHidden: bool = true
+var _dimStrutsAllSettled: bool = false
+var _dimStrutsLastBeat: float = -1.0
+
+var _planeState: PackedByteArray = PackedByteArray()
+var _planeTStart: PackedFloat32Array = PackedFloat32Array()
+var _planeTEnd: PackedFloat32Array = PackedFloat32Array()
+var _planeSizeU: PackedFloat32Array = PackedFloat32Array()
+var _planeSizeV: PackedFloat32Array = PackedFloat32Array()
+var _planeLastU: PackedFloat32Array = PackedFloat32Array()
+var _planeLastBeat: PackedFloat32Array = PackedFloat32Array()
+var _planeCenter: PackedVector3Array = PackedVector3Array()
+var _planeAxisV: PackedVector3Array = PackedVector3Array()
+var _planeColU: PackedVector3Array = PackedVector3Array()
+var _planeAxisN: PackedVector3Array = PackedVector3Array()
+var _planeFullTransform: Array[Transform3D] = []
+var _dimPlanesMinStart: float = INF
+var _dimPlanesAllHidden: bool = true
+
+var _sparkWasHidden: PackedByteArray = PackedByteArray()
+var _sparkIsJewel: PackedByteArray = PackedByteArray()
+var _sparkTStart: PackedFloat32Array = PackedFloat32Array()
+var _sparkTEnd: PackedFloat32Array = PackedFloat32Array()
+var _sparkScale: PackedFloat32Array = PackedFloat32Array()
+var _sparkPA: PackedVector3Array = PackedVector3Array()
+var _sparkPB: PackedVector3Array = PackedVector3Array()
+var _sparkJewelTilt: Basis = Basis.IDENTITY
+var _dimSparksMinStart: float = INF
+var _dimSparksAllHidden: bool = true
+
 static func hiddenTransform() -> Transform3D:
-	return Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -50.0, 0.0))
+	return HIDDEN_TRANSFORM
 
 static func smoothStepRange(edge0: float, edge1: float, x: float) -> float:
 	if absf(edge1 - edge0) < 0.00001:
@@ -370,9 +440,12 @@ func buildDatabaseSculpture() -> void:
 	var platterMesh: ArrayMesh = buildDatabasePlatterMesh()
 	var platterMM: MultiMesh = MultiMesh.new()
 	platterMM.transform_format = MultiMesh.TRANSFORM_3D
+	platterMM.use_colors = true
 	platterMM.use_custom_data = true
 	platterMM.mesh = platterMesh
 	platterMM.instance_count = DB_PLATTER_COUNT
+	for pTier: int in range(DB_PLATTER_COUNT):
+		platterMM.set_instance_color(pTier, Color.WHITE)
 	dbPlattersMM = MultiMeshInstance3D.new()
 	dbPlattersMM.name = "DatabasePlattersMM"
 	dbPlattersMM.multimesh = platterMM
@@ -444,107 +517,21 @@ func buildDatabasePlatterMesh() -> ArrayMesh:
 	return st.commit()
 
 func createDatabaseBodyMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec2 vUv;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-}
-
-void fragment() {
-	float isGold = smoothstep(0.42, 0.58, vUv.y) * (1.0 - smoothstep(0.70, 0.80, vUv.y));
-	float isGlow = smoothstep(0.82, 0.92, vUv.y);
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = vCol * (0.90 + 0.16 * topLight);
-	METALLIC = mix(0.28, 0.72, isGold);
-	ROUGHNESS = mix(0.40, 0.22, max(isGold, isGlow));
-	EMISSION = vCol * (0.06 + isGold * 0.14 + isGlow * 1.15);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_DB_BASE)
 	return mat
 
 func createDatabasePlatterMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float isGold = smoothstep(0.44, 0.58, vUv.y) * (1.0 - smoothstep(0.72, 0.82, vUv.y));
-	float isBand = smoothstep(0.84, 0.92, vUv.y);
-	float tierMix = vCustom.x;
-	float launchPulse = vCustom.y;
-	float beatVal = vCustom.w;
-	float slotStripes = smoothstep(0.82, 0.96, abs(sin(vUv.x * 3.14159265 * 24.0)));
-	vec3 bandCol = mix(vec3(0.21, 0.78, 0.95), vec3(0.95, 0.42, 0.34), fract(tierMix * 2.0));
-	bandCol = mix(bandCol, vec3(0.96, 0.84, 0.52), launchPulse * 0.65);
-	vec3 baseCol = mix(vCol * (0.92 + 0.12 * slotStripes), bandCol, isBand);
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = baseCol * (0.90 + 0.16 * topLight);
-	METALLIC = mix(0.32, 0.74, isGold) * (1.0 - isBand);
-	ROUGHNESS = mix(0.38, 0.18, max(isGold, isBand));
-	EMISSION = baseCol * (0.05 + isGold * 0.14 + isBand * (0.85 + launchPulse * 1.15 + beatVal * 0.25));
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_DB_PLATTER)
 	return mat
 
 func createDatabaseGlowMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_add, depth_draw_never, fog_disabled;
-
-uniform highp float songTime = 0.0;
-uniform float beatPulse = 0.0;
-uniform float launchFlare = 0.0;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec2 vUv2;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vUv2 = UV2;
-}
-
-void fragment() {
-	float vSoft = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
-	float tierIdx = vUv2.x;
-	float dirSign = mod(tierIdx, 2.0) < 0.5 ? 1.0 : -1.0;
-	float phase = fract(vUv.x + dirSign * songTime * (0.34 + 0.05 * tierIdx) + tierIdx * 0.23);
-	float head = smoothstep(0.62, 0.98, phase) * (1.0 - smoothstep(0.98, 1.0, phase));
-	float ticks = 0.35 + 0.65 * smoothstep(0.75, 0.95, abs(sin(vUv.x * 3.14159265 * 16.0)));
-	float activeEnv = smoothstep(27.5, 29.0, songTime) * (1.0 - smoothstep(37.5, 40.5, songTime));
-	float fogAtten = 1.0 - smoothstep(46.0, 86.0, length(VERTEX));
-	float lum = (0.28 * ticks + 0.95 * head + launchFlare * 0.72 + beatPulse * 0.24) * vSoft * activeEnv * fogAtten;
-	vec3 col = mix(vCol, vec3(0.98, 0.92, 0.72), head * 0.45 + launchFlare * 0.35);
-	ALBEDO = col * lum;
-	ALPHA = clamp(lum * 0.85, 0.0, 0.92);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedUnshadedAddShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.ADD_DB_GLOW)
 	return mat
 
 # ==============================================================================
@@ -580,6 +567,7 @@ func buildPointVisuals() -> void:
 	# DC #4: Chamfered Octagonal Obsidian+Brass Anchor Plinths MultiMesh
 	var baseMM: MultiMesh = MultiMesh.new()
 	baseMM.transform_format = MultiMesh.TRANSFORM_3D
+	baseMM.use_colors = true
 	baseMM.use_custom_data = true
 	baseMM.mesh = buildPointAnchorMesh()
 	baseMM.instance_count = count
@@ -589,11 +577,13 @@ func buildPointVisuals() -> void:
 	pointBasesMM.material_override = createPointAnchorMaterial()
 	pointBasesMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pointBasesMM.visibility_range_end = 155.0
+	pointBasesMM.visible = false
 	add_child(pointBasesMM)
 
 	# DC #5: Faceted Luminous Crystal Octahedron Cores MultiMesh
 	var crystalMM: MultiMesh = MultiMesh.new()
 	crystalMM.transform_format = MultiMesh.TRANSFORM_3D
+	crystalMM.use_colors = true
 	crystalMM.use_custom_data = true
 	crystalMM.mesh = buildPointCrystalMesh()
 	crystalMM.instance_count = count
@@ -603,11 +593,13 @@ func buildPointVisuals() -> void:
 	pointCrystalsMM.material_override = createPointCrystalMaterial()
 	pointCrystalsMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pointCrystalsMM.visibility_range_end = 155.0
+	pointCrystalsMM.visible = false
 	add_child(pointCrystalsMM)
 
 	# DC #6: Ground Target Reticles & Impact Shockwave Rings MultiMesh (1 DC for all 16!)
 	var reticleMM: MultiMesh = MultiMesh.new()
 	reticleMM.transform_format = MultiMesh.TRANSFORM_3D
+	reticleMM.use_colors = true
 	reticleMM.use_custom_data = true
 	reticleMM.mesh = buildUnitGroundQuad(1.92)
 	reticleMM.instance_count = count
@@ -618,7 +610,28 @@ func buildPointVisuals() -> void:
 	pointReticlesMM.material_override = pointReticlesMat
 	pointReticlesMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pointReticlesMM.visibility_range_end = 150.0
+	pointReticlesMM.visible = false
 	add_child(pointReticlesMM)
+
+	_ptWasHidden.resize(count)
+	_ptWasHidden.fill(1)
+	_ptBaseSettled.resize(count)
+	_ptBaseSettled.fill(0)
+	_ptBaseCustomZero.resize(count)
+	_ptBaseCustomZero.fill(0)
+	_ptReticlePlaced.resize(count)
+	_ptReticlePlaced.fill(0)
+	_ptReticleSettled.resize(count)
+	_ptReticleSettled.fill(0)
+	for i: int in range(count):
+		var pSideCode: float = 0.0 if int(pointSpecs[i]["side"]) < 0 else 1.0
+		baseMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		baseMM.set_instance_color(i, Color.WHITE)
+		crystalMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		crystalMM.set_instance_color(i, Color.WHITE)
+		reticleMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		reticleMM.set_instance_color(i, Color.WHITE)
+		reticleMM.set_instance_custom_data(i, Color(0.0, 0.0, 0.0, pSideCode))
 
 	# DC #7: Batched Parabolic Flight Comet-Trail Ribbons (1 DC, pure GPU songTime evaluation!)
 	pointTrailsMat = createPointTrailMaterial()
@@ -631,17 +644,26 @@ func buildPointVisuals() -> void:
 	add_child(pointTrailsMesh)
 
 	# DC #7B: Batched Secondary Point-Set Boundary Beads (1 DC, calmly stationary on blueprint floor!)
-	if not secondaryBeads.is_empty():
+	var beadCount: int = secondaryBeads.size()
+	_beadTurn.resize(beadCount)
+	_beadSideCode.resize(beadCount)
+	_beadGlowActive.resize(beadCount)
+	_beadGlowActive.fill(0)
+	if beadCount > 0:
 		var beadMM: MultiMesh = MultiMesh.new()
 		beadMM.transform_format = MultiMesh.TRANSFORM_3D
+		beadMM.use_colors = true
 		beadMM.use_custom_data = true
 		beadMM.mesh = buildSecondaryBeadMesh()
-		beadMM.instance_count = secondaryBeads.size()
-		for bIdx: int in range(secondaryBeads.size()):
+		beadMM.instance_count = beadCount
+		for bIdx: int in range(beadCount):
 			var bSpec: Dictionary = secondaryBeads[bIdx]
 			var bLand: Vector3 = bSpec["landPos"] as Vector3
 			var bSideCode: float = 0.0 if int(bSpec["side"]) < 0 else 1.0
+			_beadTurn[bIdx] = float(bSpec["tTurn"])
+			_beadSideCode[bIdx] = bSideCode
 			beadMM.set_instance_transform(bIdx, Transform3D(Basis.IDENTITY, bLand))
+			beadMM.set_instance_color(bIdx, Color.WHITE)
 			beadMM.set_instance_custom_data(bIdx, Color(bSideCode, 0.0, 0.0, 0.0))
 		secondaryBeadsMM = MultiMeshInstance3D.new()
 		secondaryBeadsMM.name = "SecondaryPointBeadsMM"
@@ -650,6 +672,24 @@ func buildPointVisuals() -> void:
 		secondaryBeadsMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		secondaryBeadsMM.visibility_range_end = 155.0
 		add_child(secondaryBeadsMM)
+
+	# Cache flat boundary wall arrays for O(1) settled-state skips
+	var wallCount: int = boundaryWalls.size()
+	_wallBodies.clear()
+	_wallTLock.resize(wallCount)
+	_wallMinLock = INF
+	_wallMaxLock = -INF
+	_wallAllState = 0
+	for wIdx: int in range(wallCount):
+		var wEntry: Dictionary = boundaryWalls[wIdx]
+		var wBody: StaticBody3D = wEntry["body"] as StaticBody3D
+		var wLock: float = float(wEntry["tLock"])
+		_wallBodies.append(wBody)
+		_wallTLock[wIdx] = wLock
+		if wLock < _wallMinLock:
+			_wallMinLock = wLock
+		if wLock > _wallMaxLock:
+			_wallMaxLock = wLock
 
 func planAndBuildPointSetBoundary() -> void:
 	secondaryBeads.clear()
@@ -755,42 +795,9 @@ func buildSecondaryBeadMesh() -> ArrayMesh:
 	return st.commit()
 
 func createSecondaryBeadMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float sideCode = vCustom.x;
-	float lockFlash = vCustom.y;
-	float passGlow = vCustom.z;
-	float isGold = smoothstep(0.44, 0.58, vUv.y) * (1.0 - smoothstep(0.72, 0.82, vUv.y));
-	float isGem = smoothstep(0.84, 0.92, vUv.y);
-	vec3 deepSide = mix(vec3(0.68, 0.15, 0.15), vec3(0.03, 0.35, 0.58), sideCode);
-	vec3 brightSide = mix(vec3(0.90, 0.27, 0.23), vec3(0.06, 0.58, 0.85), sideCode);
-	float facetLight = clamp(dot(normalize(NORMAL), normalize(vec3(0.35, 0.85, 0.40))) * 0.5 + 0.5, 0.0, 1.0);
-	vec3 gemCol = mix(deepSide, brightSide, facetLight);
-	gemCol = mix(gemCol, vec3(0.98, 0.90, 0.66), clamp(lockFlash * 0.45, 0.0, 0.55));
-	vec3 finalCol = mix(vCol, gemCol, isGem);
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = finalCol * (0.90 + 0.14 * topLight);
-	METALLIC = mix(0.28, 0.74, isGold) * (1.0 - isGem);
-	ROUGHNESS = mix(0.40, 0.22, max(isGold, isGem));
-	EMISSION = finalCol * (0.05 + isGold * 0.10 + isGem * (0.20 + lockFlash * 0.45 + passGlow * 0.24));
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_SECONDARY_BEAD)
 	return mat
 
 func buildPointAnchorMesh() -> ArrayMesh:
@@ -913,184 +920,27 @@ func buildPointTrailsMesh() -> ArrayMesh:
 	return st.commit()
 
 func createPointAnchorMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float sideCode = vCustom.x;
-	float lockFlash = vCustom.y;
-	float passGlow = vCustom.z;
-	float isGold = smoothstep(0.44, 0.58, vUv.y) * (1.0 - smoothstep(0.72, 0.82, vUv.y));
-	float isAccent = smoothstep(0.84, 0.92, vUv.y);
-	vec3 sideCol = mix(vec3(0.95, 0.41, 0.34), vec3(0.21, 0.78, 0.95), sideCode);
-	vec3 accentCol = mix(sideCol, vec3(0.98, 0.94, 0.78), lockFlash * 0.72);
-	vec3 baseCol = mix(vCol, accentCol, isAccent);
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = baseCol * (0.90 + 0.16 * topLight);
-	METALLIC = mix(0.28, 0.74, isGold) * (1.0 - isAccent);
-	ROUGHNESS = mix(0.38, 0.18, max(isGold, isAccent));
-	EMISSION = baseCol * (0.06 + isGold * 0.12 + isAccent * (0.78 + lockFlash * 1.10 + passGlow * 0.55));
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_POINT_ANCHOR)
 	return mat
 
 func createPointCrystalMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float sideCode = vCustom.x;
-	float flightFlash = vCustom.y;
-	float lockFlash = vCustom.z;
-	float passGlow = vCustom.w;
-	float isBelt = smoothstep(0.45, 0.62, vUv.y) * (1.0 - smoothstep(0.75, 0.85, vUv.y));
-	vec3 deepSide = mix(vec3(0.68, 0.14, 0.14), vec3(0.03, 0.34, 0.58), sideCode);
-	vec3 brightSide = mix(vec3(0.92, 0.27, 0.23), vec3(0.06, 0.60, 0.86), sideCode);
-	float facetLight = clamp(dot(normalize(NORMAL), normalize(vec3(0.35, 0.85, 0.40))) * 0.5 + 0.5, 0.0, 1.0);
-	float fres = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 2.4);
-	vec3 crystalCol = mix(deepSide, brightSide, facetLight);
-	crystalCol = mix(crystalCol, vec3(0.98, 0.88, 0.64), clamp(fres * 0.28 + lockFlash * 0.45 + flightFlash * 0.18, 0.0, 0.65));
-	vec3 finalCol = mix(crystalCol, vec3(0.80, 0.58, 0.20), isBelt);
-	ALBEDO = finalCol;
-	METALLIC = mix(0.24, 0.78, isBelt);
-	ROUGHNESS = mix(0.20, 0.26, isBelt);
-	EMISSION = finalCol * mix(0.22 + fres * 0.24 + flightFlash * 0.28 + lockFlash * 0.55 + passGlow * 0.30, 0.10, isBelt);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_POINT_CRYSTAL)
 	return mat
 
 func createPointReticleMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, depth_draw_never;
-
-varying vec2 vUv;
-varying vec4 vCustom;
-
-void vertex() {
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float flightU = vCustom.x;
-	float lockAge = vCustom.y;
-	float passGlow = vCustom.z;
-	float sideCode = vCustom.w;
-	if (flightU <= 0.001) {
-		discard;
-	}
-	vec2 p = (vUv - 0.5) * 2.0;
-	float r = length(p);
-	vec3 inkCol = vec3(0.08, 0.15, 0.26);
-	vec3 sideCol = mix(vec3(0.82, 0.22, 0.20), vec3(0.04, 0.48, 0.74), sideCode);
-
-	// 1. Contracting drafting-ink anticipation reticle during parabolic flight
-	float flyMask = smoothstep(0.0, 0.10, flightU) * (1.0 - smoothstep(0.97, 1.0, flightU));
-	float targetR = mix(0.92, 0.44, flightU);
-	float contractRing = exp(-pow((r - targetR) / 0.058, 2.0)) * flyMask;
-	float outerGhost = exp(-pow((r - 0.88) / 0.028, 2.0)) * flyMask * 0.42;
-	float crossArm = (exp(-pow(p.x / 0.032, 2.0)) + exp(-pow(p.y / 0.032, 2.0))) * smoothstep(0.16, 0.28, r) * (1.0 - smoothstep(0.76, 0.90, r)) * flyMask * 0.85;
-
-	// 2. Impact lock expanding ink-ring shockwave pulse
-	float shockEnv = smoothstep(0.0, 0.02, lockAge) * (1.0 - smoothstep(0.08, 0.45, lockAge));
-	float shockR = mix(0.46, 0.98, clamp(lockAge / 0.42, 0.0, 1.0));
-	float shockRing = exp(-pow((r - shockR) / 0.062, 2.0)) * shockEnv * 1.15;
-
-	// 3. Crisp persistent blueprint coordinate socket halo around locked point base
-	float locked = smoothstep(0.98, 1.0, flightU);
-	float pinRing = exp(-pow((r - 0.68) / 0.038, 2.0)) * locked * (0.58 + passGlow * 0.42);
-	float pinTicks = (exp(-pow(p.x / 0.028, 2.0)) + exp(-pow(p.y / 0.028, 2.0))) * smoothstep(0.62, 0.70, r) * (1.0 - smoothstep(0.84, 0.90, r)) * locked * 0.62;
-
-	float mask = clamp(contractRing + outerGhost + crossArm + shockRing + pinRing + pinTicks, 0.0, 1.0);
-	if (mask < 0.02) {
-		discard;
-	}
-	vec3 col = mix(sideCol, inkCol, clamp(outerGhost * 0.7 + pinTicks * 0.55, 0.0, 0.65));
-	ALBEDO = col;
-	ALPHA = clamp(mask * 0.88, 0.0, 0.92);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedUnshadedMixShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.MIX_POINT_RETICLE)
 	return mat
 
 func createPointTrailMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, depth_draw_never;
-
-uniform highp float songTime = 0.0;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec2 vUv2;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vUv2 = UV2;
-}
-
-void fragment() {
-	float tLaunch = vUv2.x;
-	float tLock = vUv2.y;
-	float dur = max(0.01, tLock - tLaunch);
-	float uNow = (songTime - tLaunch) / dur;
-	if (uNow <= 0.0 || uNow >= 1.55) {
-		discard;
-	}
-	float head = clamp(uNow, 0.0, 1.0);
-	float tailFadeOut = 1.0 - smoothstep(1.0, 1.52, uNow);
-	float tailLen = mix(0.54, 0.20, smoothstep(1.0, 1.52, uNow));
-	float behindHead = head - vUv.x;
-	if (behindHead < -0.02 || behindHead > tailLen) {
-		discard;
-	}
-	float alongMask = (1.0 - smoothstep(0.0, tailLen, max(0.0, behindHead))) * smoothstep(-0.02, 0.03, behindHead);
-	float acrossSoft = pow(sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265), 0.75);
-	float alphaVal = alongMask * acrossSoft * tailFadeOut;
-	if (alphaVal < 0.02) {
-		discard;
-	}
-	vec3 inkCore = mix(vCol * 0.72, vec3(0.08, 0.16, 0.30), 0.22);
-	float headHot = 1.0 - clamp(behindHead / max(0.06, tailLen), 0.0, 1.0);
-	ALBEDO = mix(inkCore, vCol * 1.15, headHot * 0.85);
-	ALPHA = clamp(alphaVal * 0.88, 0.0, 0.90);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedUnshadedMixShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.MIX_POINT_TRAIL)
 	return mat
 
 # ==============================================================================
@@ -1348,48 +1198,192 @@ func buildOverheadDimensionPortal(tPortal: float, latL: float, latR: float, clea
 
 func buildDimensionVisuals() -> void:
 	# DC #8: All 1D/2D/3D Architectural Wireframe Struts & Portals (1 MultiMeshInstance3D!)
+	var strutCount: int = dimensionStruts.size()
 	var strutMM: MultiMesh = MultiMesh.new()
 	strutMM.transform_format = MultiMesh.TRANSFORM_3D
 	strutMM.use_colors = true
 	strutMM.use_custom_data = true
 	strutMM.mesh = buildUnitStrutMesh()
-	strutMM.instance_count = maxi(1, dimensionStruts.size())
+	strutMM.instance_count = maxi(1, strutCount)
+	_strutState.resize(strutCount)
+	_strutState.fill(1)
+	_strutGrowMode.resize(strutCount)
+	_strutTStart.resize(strutCount)
+	_strutTEnd.resize(strutCount)
+	_strutGlow.resize(strutCount)
+	_strutRole.resize(strutCount)
+	_strutSegLen.resize(strutCount)
+	_strutLastGlow.resize(strutCount)
+	_strutLastGlow.fill(-1.0)
+	_strutLastFlash.resize(strutCount)
+	_strutLastFlash.fill(-1.0)
+	_strutPA.resize(strutCount)
+	_strutDelta.resize(strutCount)
+	_strutMid.resize(strutCount)
+	_strutXScaled.resize(strutCount)
+	_strutYScaled.resize(strutCount)
+	_strutZAxis.resize(strutCount)
+	_strutFullTransform.resize(strutCount)
+	_dimStrutsMinStart = INF
+	_dimStrutsMaxEnd = -INF
+	_dimStrutsAllHidden = true
+	_dimStrutsAllSettled = false
+	_dimStrutsLastBeat = -1.0
+	if strutCount == 0:
+		strutMM.set_instance_transform(0, HIDDEN_TRANSFORM)
+	for i: int in range(strutCount):
+		var entry: Dictionary = dimensionStruts[i]
+		var pA: Vector3 = entry["pA"] as Vector3
+		var pB: Vector3 = entry["pB"] as Vector3
+		var thick: float = float(entry["thick"])
+		var tStart: float = float(entry["tStart"])
+		var tEnd: float = float(entry["tEnd"])
+		if tStart < _dimStrutsMinStart:
+			_dimStrutsMinStart = tStart
+		if tEnd > _dimStrutsMaxEnd:
+			_dimStrutsMaxEnd = tEnd
+		_strutTStart[i] = tStart
+		_strutTEnd[i] = tEnd
+		_strutGlow[i] = float(entry["glow"])
+		_strutRole[i] = float(entry["role"])
+		_strutGrowMode[i] = int(entry["growMode"])
+		_strutPA[i] = pA
+		var delta: Vector3 = pB - pA
+		_strutDelta[i] = delta
+		var mid: Vector3 = (pA + pB) * 0.5
+		_strutMid[i] = mid
+		var segLen: float = delta.length()
+		_strutSegLen[i] = segLen
+		if segLen < 0.0005:
+			_strutXScaled[i] = Vector3.ZERO
+			_strutYScaled[i] = Vector3.ZERO
+			_strutZAxis[i] = Vector3.FORWARD
+			_strutFullTransform[i] = HIDDEN_TRANSFORM
+		else:
+			var zAxis: Vector3 = delta / segLen
+			var refUp: Vector3 = Vector3.UP if absf(zAxis.y) < 0.96 else SIDE
+			var xAxis: Vector3 = refUp.cross(zAxis).normalized()
+			var yAxis: Vector3 = zAxis.cross(xAxis).normalized()
+			var xSc: Vector3 = xAxis * thick
+			var ySc: Vector3 = yAxis * thick
+			_strutXScaled[i] = xSc
+			_strutYScaled[i] = ySc
+			_strutZAxis[i] = zAxis
+			_strutFullTransform[i] = Transform3D(Basis(xSc, ySc, zAxis * segLen), mid)
+		strutMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		strutMM.set_instance_color(i, entry["col"] as Color)
 	dimStrutsMM = MultiMeshInstance3D.new()
 	dimStrutsMM.name = "DimensionStrutsMM"
 	dimStrutsMM.multimesh = strutMM
 	dimStrutsMM.material_override = createDimensionStrutMaterial()
 	dimStrutsMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dimStrutsMM.visibility_range_end = 165.0
+	dimStrutsMM.visible = false
 	add_child(dimStrutsMM)
 
 	# DC #9: All 2D/3D Translucent Frosted Blueprint Coordinate Planes (1 MultiMeshInstance3D, eats Wave 7 fog!)
+	var planeCount: int = dimensionPlanes.size()
 	var planeMM: MultiMesh = MultiMesh.new()
 	planeMM.transform_format = MultiMesh.TRANSFORM_3D
 	planeMM.use_colors = true
 	planeMM.use_custom_data = true
 	planeMM.mesh = buildUnitPlaneMesh()
-	planeMM.instance_count = maxi(1, dimensionPlanes.size())
+	planeMM.instance_count = maxi(1, planeCount)
+	_planeState.resize(planeCount)
+	_planeState.fill(1)
+	_planeTStart.resize(planeCount)
+	_planeTEnd.resize(planeCount)
+	_planeSizeU.resize(planeCount)
+	_planeSizeV.resize(planeCount)
+	_planeLastU.resize(planeCount)
+	_planeLastU.fill(0.0)
+	_planeLastBeat.resize(planeCount)
+	_planeLastBeat.fill(-1.0)
+	_planeCenter.resize(planeCount)
+	_planeAxisV.resize(planeCount)
+	_planeColU.resize(planeCount)
+	_planeAxisN.resize(planeCount)
+	_planeFullTransform.resize(planeCount)
+	_dimPlanesMinStart = INF
+	_dimPlanesAllHidden = true
+	if planeCount == 0:
+		planeMM.set_instance_transform(0, HIDDEN_TRANSFORM)
+	for i: int in range(planeCount):
+		var entry: Dictionary = dimensionPlanes[i]
+		var tStart: float = float(entry["tStart"])
+		var tEnd: float = float(entry["tEnd"])
+		if tStart < _dimPlanesMinStart:
+			_dimPlanesMinStart = tStart
+		var center: Vector3 = entry["center"] as Vector3
+		var axisU: Vector3 = entry["axisU"] as Vector3
+		var axisV: Vector3 = entry["axisV"] as Vector3
+		var sizeU: float = float(entry["sizeU"])
+		var sizeV: float = float(entry["sizeV"])
+		var colU: Vector3 = axisU * sizeU
+		var axisN: Vector3 = axisU.cross(axisV).normalized()
+		_planeTStart[i] = tStart
+		_planeTEnd[i] = tEnd
+		_planeSizeU[i] = sizeU
+		_planeSizeV[i] = sizeV
+		_planeCenter[i] = center
+		_planeAxisV[i] = axisV
+		_planeColU[i] = colU
+		_planeAxisN[i] = axisN
+		_planeFullTransform[i] = Transform3D(Basis(colU, axisV * maxf(0.02, sizeV), axisN), center)
+		planeMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		planeMM.set_instance_color(i, entry["col"] as Color)
+		planeMM.set_instance_custom_data(i, Color(0.0, 1.0, 1.0, 0.0))
 	dimPlanesMM = MultiMeshInstance3D.new()
 	dimPlanesMM.name = "DimensionPlanesMM"
 	dimPlanesMM.multimesh = planeMM
 	dimPlanesMM.material_override = createDimensionPlaneMaterial()
 	dimPlanesMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dimPlanesMM.visibility_range_end = 160.0
+	dimPlanesMM.visible = false
 	add_child(dimPlanesMM)
 
 	# DC #10: Additive 1D Laser Draw-Head Sparks & Portal Crown Jewels (Wave 7 fog_disabled + length(VERTEX) fade)
+	var sparkCount: int = dimensionSparks.size()
 	var sparkMM: MultiMesh = MultiMesh.new()
 	sparkMM.transform_format = MultiMesh.TRANSFORM_3D
 	sparkMM.use_colors = true
 	sparkMM.use_custom_data = true
 	sparkMM.mesh = buildSparkOctaMesh()
-	sparkMM.instance_count = maxi(1, dimensionSparks.size())
+	sparkMM.instance_count = maxi(1, sparkCount)
+	_sparkWasHidden.resize(sparkCount)
+	_sparkWasHidden.fill(1)
+	_sparkIsJewel.resize(sparkCount)
+	_sparkTStart.resize(sparkCount)
+	_sparkTEnd.resize(sparkCount)
+	_sparkScale.resize(sparkCount)
+	_sparkPA.resize(sparkCount)
+	_sparkPB.resize(sparkCount)
+	_sparkJewelTilt = Basis(Vector3.RIGHT, 0.55)
+	_dimSparksMinStart = INF
+	_dimSparksAllHidden = true
+	if sparkCount == 0:
+		sparkMM.set_instance_transform(0, HIDDEN_TRANSFORM)
+	for i: int in range(sparkCount):
+		var entry: Dictionary = dimensionSparks[i]
+		var tStart: float = float(entry["tStart"])
+		if tStart < _dimSparksMinStart:
+			_dimSparksMinStart = tStart
+		_sparkIsJewel[i] = 1 if bool(entry["isPortalJewel"]) else 0
+		_sparkTStart[i] = tStart
+		_sparkTEnd[i] = float(entry["tEnd"])
+		_sparkScale[i] = float(entry["scale"])
+		_sparkPA[i] = entry["pA"] as Vector3
+		_sparkPB[i] = entry["pB"] as Vector3
+		sparkMM.set_instance_transform(i, HIDDEN_TRANSFORM)
+		sparkMM.set_instance_color(i, entry["col"] as Color)
+		sparkMM.set_instance_custom_data(i, Color(0.0, 0.0, 0.0, 0.0))
 	dimSparksMM = MultiMeshInstance3D.new()
 	dimSparksMM.name = "DimensionSparksMM"
 	dimSparksMM.multimesh = sparkMM
 	dimSparksMM.material_override = createDimensionSparkMaterial()
 	dimSparksMM.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dimSparksMM.visibility_range_end = 160.0
+	dimSparksMM.visible = false
 	add_child(dimSparksMM)
 
 func buildUnitStrutMesh() -> ArrayMesh:
@@ -1435,112 +1429,27 @@ func buildSparkOctaMesh() -> ArrayMesh:
 	return st.commit()
 
 func createDimensionStrutMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-varying vec3 vCol;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float glow = vCustom.x;
-	float role = vCustom.y;
-	float flash = vCustom.z;
-	float topLight = smoothstep(0.45, 0.95, NORMAL.y);
-	vec3 col = mix(vCol, vec3(0.95, 0.82, 0.52), clamp(flash * 0.22, 0.0, 0.30));
-	ALBEDO = col * (0.86 + 0.16 * topLight);
-	METALLIC = mix(0.28, 0.68, smoothstep(0.35, 0.65, role) * (1.0 - smoothstep(0.75, 0.95, role)));
-	ROUGHNESS = mix(0.42, 0.24, clamp(role, 0.0, 1.0));
-	EMISSION = col * (glow + flash * 0.26);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getSharedLitVColShader()
+	mat.set_shader_parameter(&"uMode", WEMShared.LIT_DIM_STRUT)
 	return mat
 
 func createDimensionPlaneMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, depth_draw_never;
-
-varying vec3 vCol;
-varying vec2 vUv;
-varying vec4 vCustom;
-
-float gridLine(float coord, float stepSize, float halfW) {
-	float m = abs(mod(coord + stepSize * 0.5, stepSize) - stepSize * 0.5);
-	return 1.0 - smoothstep(halfW, halfW * 2.2, m);
-}
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vUv = UV;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float unfoldU = vCustom.x;
-	float widthM = max(0.2, vCustom.y);
-	float heightM = max(0.2, vCustom.z);
-	float beatVal = vCustom.w;
-	if (unfoldU <= 0.01) {
-		discard;
-	}
-	vec2 posM = vUv * vec2(widthM, heightM);
-	float majorG = max(gridLine(posM.x, 1.0, 0.024), gridLine(posM.y, 1.0, 0.024));
-	float minorG = max(gridLine(posM.x, 0.5, 0.011), gridLine(posM.y, 0.5, 0.011)) * 0.42;
-	float edgeDist = min(min(vUv.x, 1.0 - vUv.x) * widthM, min(vUv.y, 1.0 - vUv.y) * heightM);
-	float border = 1.0 - smoothstep(0.032, 0.075, edgeDist);
-	float diag = 1.0 - smoothstep(0.016, 0.044, abs(vUv.x - vUv.y));
-	float pattern = clamp(border * 0.98 + majorG * 0.78 + minorG + diag * 0.30, 0.0, 1.0);
-
-	vec3 fillTint = mix(vec3(0.08, 0.20, 0.36), vCol * 0.75, 0.38);
-	vec3 lineCol = mix(vCol * 0.88, vec3(0.09, 0.18, 0.32), border * 0.35);
-	ALBEDO = mix(fillTint, lineCol, pattern);
-	ROUGHNESS = 0.34;
-	METALLIC = 0.14;
-	EMISSION = lineCol * (pattern * (0.14 + beatVal * 0.08));
-	ALPHA = clamp((0.18 + pattern * 0.56) * unfoldU, 0.0, 0.74);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMShared.getDimensionPlaneShader()
 	return mat
 
 func createDimensionSparkMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_add, depth_draw_never, fog_disabled;
-
-varying vec3 vCol;
-varying vec4 vCustom;
-
-void vertex() {
-	vCol = COLOR.rgb;
-	vCustom = INSTANCE_CUSTOM;
-}
-
-void fragment() {
-	float alphaVal = vCustom.x;
-	if (alphaVal <= 0.005) {
-		discard;
-	}
-	float fogAtten = 1.0 - smoothstep(46.0, 86.0, length(VERTEX));
-	vec3 col = mix(vCol, vec3(1.0, 0.97, 0.86), 0.42);
-	ALBEDO = col * alphaVal * 1.45 * fogAtten;
-	ALPHA = clamp(alphaVal * fogAtten, 0.0, 0.95);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMRuntimeCache.getSharedAddFadeShader()
+	mat.set_shader_parameter(&"uUseCustomAlpha", 1.0)
+	mat.set_shader_parameter(&"uColorMul", 1.45)
+	mat.set_shader_parameter(&"uAlphaMul", 1.0)
+	mat.set_shader_parameter(&"uAlphaMax", 0.95)
+	mat.set_shader_parameter(&"uFadeStart", 46.0)
+	mat.set_shader_parameter(&"uFadeEnd", 86.0)
+	mat.set_shader_parameter(&"uMixTint", Vector3(1.0, 0.97, 0.86))
+	mat.set_shader_parameter(&"uMixAmt", 0.42)
 	return mat
 
 # ==============================================================================
@@ -1557,206 +1466,344 @@ func updateWorld(time: float, beat: float = 0.0) -> void:
 
 	var evalT: float = clampedTime
 	var peakLaunchFlare: float = 0.0
-	var tierPulses: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var tierPulses: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 
 	# 1. Update 16 Flying 3D Points, Reticles & Physical Layer-3 Colliders
 	var baseMM: MultiMesh = pointBasesMM.multimesh if is_instance_valid(pointBasesMM) else null
 	var crystalMM: MultiMesh = pointCrystalsMM.multimesh if is_instance_valid(pointCrystalsMM) else null
 	var reticleMM: MultiMesh = pointReticlesMM.multimesh if is_instance_valid(pointReticlesMM) else null
+	var hasPointMMs: bool = baseMM != null and crystalMM != null and reticleMM != null
+	var anyPointVis: bool = false
 
 	for idx: int in range(pointSpecs.size()):
 		var spec: Dictionary = pointSpecs[idx]
 		var tLaunch: float = float(spec["tLaunch"])
 		var tLock: float = float(spec["tLock"])
-		var tTurn: float = float(spec["tTurn"])
 		var sideSign: int = int(spec["side"])
 		var sideCode: float = 0.0 if sideSign < 0 else 1.0
-		var tier: int = int(spec["tier"])
-		var landPos: Vector3 = spec["landPos"] as Vector3
 
 		# Track Database tier pulse when this point launches
 		var sinceLaunch: float = evalT - tLaunch
 		if sinceLaunch >= -0.05 and sinceLaunch <= 0.34:
-			var pEnv: float = exp(-pow((sinceLaunch - 0.06) / 0.11, 2.0))
-			tierPulses[tier] = maxf(tierPulses[tier], pEnv)
-			peakLaunchFlare = maxf(peakLaunchFlare, pEnv)
+			var pTerm: float = (sinceLaunch - 0.06) / 0.11
+			var pEnv: float = exp(-(pTerm * pTerm))
+			var tier: int = int(spec["tier"])
+			if pEnv > tierPulses[tier]:
+				tierPulses[tier] = pEnv
+			if pEnv > peakLaunchFlare:
+				peakLaunchFlare = pEnv
 
 		# Toggle physical Layer-3 collision cleanly on lock (0 at t=0, 4 once locked >= 0.58s before arrival)
 		var colBody: StaticBody3D = pointColliders[idx]
-		var shouldCollide: bool = evalT >= tLock - 0.02
-		var targetLayer: int = 4 if shouldCollide else 0
+		var targetLayer: int = 4 if evalT >= tLock - 0.02 else 0
 		if colBody.collision_layer != targetLayer:
 			colBody.collision_layer = targetLayer
 
-		var dur: float = maxf(0.01, tLock - tLaunch)
-		var uFlight: float = clampf((evalT - tLaunch) / dur, 0.0, 1.0)
-		var lockAge: float = maxf(0.0, evalT - tLock)
-		var passGlow: float = exp(-pow((evalT - tTurn) / 0.24, 2.0))
-
-		if baseMM != null and crystalMM != null and reticleMM != null:
+		if hasPointMMs:
 			if evalT < tLaunch - 0.02:
-				baseMM.set_instance_transform(idx, hiddenTransform())
-				crystalMM.set_instance_transform(idx, hiddenTransform())
-				reticleMM.set_instance_transform(idx, hiddenTransform())
-				reticleMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, sideCode))
+				if _ptWasHidden[idx] == 0:
+					baseMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+					crystalMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+					reticleMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+					reticleMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, sideCode))
+					_ptWasHidden[idx] = 1
+					_ptBaseSettled[idx] = 0
+					_ptBaseCustomZero[idx] = 0
+					_ptReticlePlaced[idx] = 0
+					_ptReticleSettled[idx] = 0
 			else:
+				_ptWasHidden[idx] = 0
+				anyPointVis = true
+				var landPos: Vector3 = spec["landPos"] as Vector3
+				var tTurn: float = float(spec["tTurn"])
+				var dur: float = maxf(0.01, tLock - tLaunch)
+				var uFlight: float = clampf((evalT - tLaunch) / dur, 0.0, 1.0)
+				var lockAge: float = maxf(0.0, evalT - tLock)
+				var dtTurn: float = evalT - tTurn
+				var passGlow: float = exp(-((dtTurn / 0.24) * (dtTurn / 0.24))) if (dtTurn > -1.05 and dtTurn < 1.05) else 0.0
+
 				var curPos: Vector3 = landPos if uFlight >= 0.9999 else evalFlightPos(spec, uFlight)
-				var flightFlash: float = sin(uFlight * PI)
-				var lockFlash: float = exp(-pow(lockAge / 0.16, 2.0)) if uFlight >= 0.999 else 0.0
+				var flightFlash: float = 0.0 if uFlight >= 0.9999 else sin(uFlight * PI)
+				var lockFlash: float = exp(-((lockAge / 0.16) * (lockAge / 0.16))) if (uFlight >= 0.999 and lockAge < 0.72) else 0.0
 
 				# Crisp magnetic landing squash/stretch impulse right on tLock
-				var impactBounce: float = sin(clampf(lockAge / 0.18, 0.0, 1.0) * PI) * exp(-lockAge * 7.5) if uFlight >= 0.999 else 0.0
-				var spawnGrow: float = smoothStepRange(0.0, 0.16, uFlight)
-				var scaleXZ: float = spawnGrow * (1.0 + impactBounce * 0.10)
-				var scaleY: float = spawnGrow * (1.0 - impactBounce * 0.08 + impactBounce * 0.14)
+				var impactBounce: float = sin((lockAge / 0.18) * PI) * exp(-lockAge * 7.5) if (uFlight >= 0.999 and lockAge < 0.18) else 0.0
+				var spawnGrow: float = 1.0 if uFlight >= 0.16 else smoothStepRange(0.0, 0.16, uFlight)
+				var airSpin: float = 0.0 if uFlight >= 0.9999 else (1.0 - smoothStepRange(0.0, 1.0, uFlight))
 
-				# Smooth mid-air tumble settling strictly into world-aligned axis orientation at u=1
-				var airSpin: float = (1.0 - smoothStepRange(0.0, 1.0, uFlight))
-				var baseBasis: Basis = Basis.IDENTITY
-				if airSpin > 0.001:
-					baseBasis = Basis(Vector3.UP, airSpin * PI * 1.25 * float(sideSign)) * Basis(Vector3.RIGHT, airSpin * 0.65)
-				baseBasis = baseBasis * Basis.from_scale(Vector3(scaleXZ, scaleY, scaleXZ))
-				baseMM.set_instance_transform(idx, Transform3D(baseBasis, curPos))
-				baseMM.set_instance_custom_data(idx, Color(sideCode, lockFlash, passGlow, 0.0))
+				# Anchor plinth transform (skip once settled at landPos after landing impulse)
+				if uFlight >= 0.9999 and lockAge >= 0.185:
+					if _ptBaseSettled[idx] == 0:
+						baseMM.set_instance_transform(idx, Transform3D(Basis.IDENTITY, landPos))
+						_ptBaseSettled[idx] = 1
+				else:
+					_ptBaseSettled[idx] = 0
+					var scaleXZ: float = spawnGrow * (1.0 + impactBounce * 0.10)
+					var scaleY: float = spawnGrow * (1.0 - impactBounce * 0.08 + impactBounce * 0.14)
+					var baseBasis: Basis
+					if airSpin > 0.001:
+						var ab: Basis = Basis(Vector3.UP, airSpin * PI * 1.25 * float(sideSign)) * Basis(Vector3.RIGHT, airSpin * 0.65)
+						baseBasis = Basis(ab.x * scaleXZ, ab.y * scaleY, ab.z * scaleXZ)
+					else:
+						baseBasis = Basis(Vector3(scaleXZ, 0.0, 0.0), Vector3(0.0, scaleY, 0.0), Vector3(0.0, 0.0, scaleXZ))
+					baseMM.set_instance_transform(idx, Transform3D(baseBasis, curPos))
+
+				if lockFlash <= 0.0001 and passGlow <= 0.0001:
+					if _ptBaseCustomZero[idx] == 0:
+						baseMM.set_instance_custom_data(idx, Color(sideCode, 0.0, 0.0, 0.0))
+						_ptBaseCustomZero[idx] = 1
+				else:
+					_ptBaseCustomZero[idx] = 0
+					baseMM.set_instance_custom_data(idx, Color(sideCode, lockFlash, passGlow, 0.0))
 
 				# Floating/rotating faceted 3D Point crystal hovering atop the anchor plinth
 				var hoverY: float = 0.88 + 0.06 * sin(evalT * 3.8 + float(idx) * 0.9) + impactBounce * 0.18 + passGlow * 0.08
 				var crySpinY: float = evalT * (1.35 * float(sideSign)) + float(idx) * 0.72 + airSpin * TAU
 				var cryScale: float = spawnGrow * (1.0 + lockFlash * 0.16 + beat * 0.06 + passGlow * 0.10)
-				var cryBasis: Basis = Basis(Vector3.UP, crySpinY) * Basis.from_scale(Vector3.ONE * cryScale)
-				crystalMM.set_instance_transform(idx, Transform3D(cryBasis, curPos + Vector3.UP * hoverY))
+				var cb: Basis = Basis(Vector3.UP, crySpinY)
+				crystalMM.set_instance_transform(idx, Transform3D(Basis(cb.x * cryScale, cb.y * cryScale, cb.z * cryScale), Vector3(curPos.x, curPos.y + hoverY, curPos.z)))
 				crystalMM.set_instance_custom_data(idx, Color(sideCode, flightFlash, lockFlash, passGlow))
 
-				# Ground anticipation target reticle & impact pulse ring
-				reticleMM.set_instance_transform(idx, Transform3D(Basis.IDENTITY, landPos + Vector3.UP * 0.028))
-				reticleMM.set_instance_custom_data(idx, Color(uFlight, lockAge, passGlow, sideCode))
+				# Ground anticipation target reticle & impact pulse ring (transform placed once on launch)
+				if _ptReticlePlaced[idx] == 0:
+					reticleMM.set_instance_transform(idx, Transform3D(Basis.IDENTITY, Vector3(landPos.x, landPos.y + 0.028, landPos.z)))
+					_ptReticlePlaced[idx] = 1
+				if uFlight >= 0.9999 and lockAge >= 0.46 and passGlow <= 0.0001:
+					if _ptReticleSettled[idx] == 0:
+						reticleMM.set_instance_custom_data(idx, Color(1.0, 1.0, 0.0, sideCode))
+						_ptReticleSettled[idx] = 1
+				else:
+					_ptReticleSettled[idx] = 0
+					reticleMM.set_instance_custom_data(idx, Color(uFlight, lockAge, passGlow, sideCode))
+
+	if hasPointMMs:
+		if pointBasesMM.visible != anyPointVis:
+			pointBasesMM.visible = anyPointVis
+		if pointCrystalsMM.visible != anyPointVis:
+			pointCrystalsMM.visible = anyPointVis
+		if pointReticlesMM.visible != anyPointVis:
+			pointReticlesMM.visible = anyPointVis
 
 	# 1B. Update Secondary Point-Set Boundary Beads & Watertight Layer-3 Boundary Wall Colliders
-	for wEntry: Dictionary in boundaryWalls:
-		var wBody: StaticBody3D = wEntry["body"] as StaticBody3D
-		var wTargetLayer: int = 4 if evalT >= float(wEntry["tLock"]) - 0.02 else 0
-		if wBody.collision_layer != wTargetLayer:
-			wBody.collision_layer = wTargetLayer
+	var wallCount: int = _wallBodies.size()
+	if wallCount > 0:
+		if evalT < _wallMinLock - 0.02:
+			if _wallAllState != 0:
+				for wIdx: int in range(wallCount):
+					var wBody: StaticBody3D = _wallBodies[wIdx]
+					if wBody.collision_layer != 0:
+						wBody.collision_layer = 0
+				_wallAllState = 0
+		elif evalT >= _wallMaxLock - 0.02:
+			if _wallAllState != 1:
+				for wIdx: int in range(wallCount):
+					var wBody: StaticBody3D = _wallBodies[wIdx]
+					if wBody.collision_layer != 4:
+						wBody.collision_layer = 4
+				_wallAllState = 1
+		else:
+			_wallAllState = -1
+			for wIdx: int in range(wallCount):
+				var wBody: StaticBody3D = _wallBodies[wIdx]
+				var wTargetLayer: int = 4 if evalT >= _wallTLock[wIdx] - 0.02 else 0
+				if wBody.collision_layer != wTargetLayer:
+					wBody.collision_layer = wTargetLayer
 
 	if is_instance_valid(secondaryBeadsMM):
 		var bMM: MultiMesh = secondaryBeadsMM.multimesh
-		for bIdx: int in range(secondaryBeads.size()):
-			var bSpec: Dictionary = secondaryBeads[bIdx]
-			var bTurn: float = float(bSpec["tTurn"])
-			var bSideCode: float = 0.0 if int(bSpec["side"]) < 0 else 1.0
-			var bPassGlow: float = exp(-pow((evalT - bTurn) / 0.24, 2.0))
-			bMM.set_instance_custom_data(bIdx, Color(bSideCode, 0.0, bPassGlow, 0.0))
+		for bIdx: int in range(_beadTurn.size()):
+			var dtBead: float = evalT - _beadTurn[bIdx]
+			if dtBead > -1.05 and dtBead < 1.05:
+				var uBead: float = dtBead / 0.24
+				bMM.set_instance_custom_data(bIdx, Color(_beadSideCode[bIdx], 0.0, exp(-(uBead * uBead)), 0.0))
+				_beadGlowActive[bIdx] = 1
+			elif _beadGlowActive[bIdx] != 0:
+				bMM.set_instance_custom_data(bIdx, Color(_beadSideCode[bIdx], 0.0, 0.0, 0.0))
+				_beadGlowActive[bIdx] = 0
 
 	# 2. Update Database Sculpture Platters & Additive Read-Head Glow
 	if is_instance_valid(dbPlattersMM):
 		var pMM: MultiMesh = dbPlattersMM.multimesh
 		for tier: int in range(DB_PLATTER_COUNT):
-			var tierY: float = 0.72 + float(tier) * 0.78
+			var tierF: float = float(tier)
+			var tierY: float = 0.72 + tierF * 0.78
 			var dirSign: float = 1.0 if (tier % 2 == 0) else -1.0
 			var pulse: float = tierPulses[tier]
-			var rotY: float = dirSign * evalT * (0.48 + 0.14 * float(tier)) + float(tier) * 0.85
+			var rotY: float = dirSign * evalT * (0.48 + 0.14 * tierF) + tierF * 0.85
 			var radialScale: float = 1.0 + pulse * 0.065 + beat * 0.015
-			var liftY: float = tierY + pulse * 0.055 + sin(evalT * 2.4 + float(tier) * 1.4) * 0.022
-			var b: Basis = Basis(Vector3.UP, rotY) * Basis.from_scale(Vector3(radialScale, 1.0, radialScale))
-			pMM.set_instance_transform(tier, Transform3D(b, Vector3(0.0, liftY, 0.0)))
-			pMM.set_instance_custom_data(tier, Color(float(tier) / float(DB_PLATTER_COUNT), pulse, rotY, beat))
+			var liftY: float = tierY + pulse * 0.055 + sin(evalT * 2.4 + tierF * 1.4) * 0.022
+			var b: Basis = Basis(Vector3.UP, rotY)
+			pMM.set_instance_transform(tier, Transform3D(Basis(b.x * radialScale, b.y, b.z * radialScale), Vector3(0.0, liftY, 0.0)))
+			pMM.set_instance_custom_data(tier, Color(tierF / float(DB_PLATTER_COUNT), pulse, rotY, beat))
 
 	if is_instance_valid(dbGlowMat):
-		dbGlowMat.set_shader_parameter("songTime", evalT)
-		dbGlowMat.set_shader_parameter("beatPulse", beat)
-		dbGlowMat.set_shader_parameter("launchFlare", peakLaunchFlare)
+		dbGlowMat.set_shader_parameter(&"uSongTime", evalT)
+		dbGlowMat.set_shader_parameter(&"uParamA", beat)
+		dbGlowMat.set_shader_parameter(&"uParamB", peakLaunchFlare)
 
 	if is_instance_valid(pointTrailsMat):
-		pointTrailsMat.set_shader_parameter("songTime", evalT)
+		pointTrailsMat.set_shader_parameter(&"uSongTime", evalT)
 
 	# 3. Update Dimension 0D -> 1D -> 2D -> 3D Architectural Struts, Planes & Sparks
 	var dimSurge: float = smoothStepRange(32.68, 32.86, evalT) * (1.0 - smoothStepRange(33.42, 33.90, evalT))
+	var beatStrutAdd: float = beat * 0.12
+	var surgeStrutAdd: float = dimSurge * 0.35
 
 	if is_instance_valid(dimStrutsMM):
-		var sMM: MultiMesh = dimStrutsMM.multimesh
-		for idx: int in range(dimensionStruts.size()):
-			var entry: Dictionary = dimensionStruts[idx]
-			var tStart: float = float(entry["tStart"])
-			var tEnd: float = float(entry["tEnd"])
-			var u: float = smoothStepRange(tStart, tEnd, evalT)
-			if u <= 0.002:
-				sMM.set_instance_transform(idx, hiddenTransform())
-				continue
-			var pA: Vector3 = entry["pA"] as Vector3
-			var pB: Vector3 = entry["pB"] as Vector3
-			var thick: float = float(entry["thick"])
-			var growMode: int = int(entry["growMode"])
-			var curA: Vector3 = pA
-			var curB: Vector3 = pB
-			if growMode == 0:
-				curB = pA.lerp(pB, u)
-			else:
-				var mid: Vector3 = (pA + pB) * 0.5
-				curA = mid.lerp(pA, u)
-				curB = mid.lerp(pB, u)
-			sMM.set_instance_transform(idx, buildBeamTransform(curA, curB, thick, thick))
-			sMM.set_instance_color(idx, entry["col"] as Color)
-			var lockFlash: float = exp(-pow((evalT - tEnd) / 0.14, 2.0)) * u + dimSurge * 0.35
-			sMM.set_instance_custom_data(idx, Color(float(entry["glow"]) + beat * 0.12, float(entry["role"]), lockFlash, 0.0))
+		var strutCount: int = _strutState.size()
+		var skipStrutsHidden: bool = evalT < _dimStrutsMinStart and _dimStrutsAllHidden
+		var skipStrutsSettled: bool = (
+			_dimStrutsAllSettled
+			and evalT >= _dimStrutsMaxEnd + 0.65
+			and surgeStrutAdd <= 0.0001
+			and absf(beat - _dimStrutsLastBeat) <= 0.0005
+		)
+		if strutCount > 0 and not skipStrutsHidden and not skipStrutsSettled:
+			var sMM: MultiMesh = dimStrutsMM.multimesh
+			var anyStrutVis: bool = false
+			var allSettled: bool = surgeStrutAdd <= 0.0001 and evalT >= _dimStrutsMaxEnd + 0.65
+			for idx: int in range(strutCount):
+				var tStart: float = _strutTStart[idx]
+				if evalT <= tStart:
+					allSettled = false
+					if _strutState[idx] != 1:
+						sMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+						_strutState[idx] = 1
+					continue
+				var tEnd: float = _strutTEnd[idx]
+				var u: float = 1.0 if evalT >= tEnd else smoothStepRange(tStart, tEnd, evalT)
+				if u <= 0.002:
+					allSettled = false
+					if _strutState[idx] != 1:
+						sMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+						_strutState[idx] = 1
+					continue
+				anyStrutVis = true
+				if u >= 0.9999:
+					if _strutState[idx] != 2:
+						sMM.set_instance_transform(idx, _strutFullTransform[idx])
+						_strutState[idx] = 2
+				else:
+					allSettled = false
+					_strutState[idx] = 0
+					var curLen: float = _strutSegLen[idx] * u
+					if curLen < 0.0005:
+						sMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+					else:
+						var curOrigin: Vector3 = (_strutPA[idx] + _strutDelta[idx] * (0.5 * u)) if _strutGrowMode[idx] == 0 else _strutMid[idx]
+						sMM.set_instance_transform(idx, Transform3D(Basis(_strutXScaled[idx], _strutYScaled[idx], _strutZAxis[idx] * curLen), curOrigin))
+				var dtLock: float = evalT - tEnd
+				var lockFlash: float = (exp(-((dtLock / 0.14) * (dtLock / 0.14))) * u if (dtLock > -0.65 and dtLock < 0.65) else 0.0) + surgeStrutAdd
+				var newGlow: float = _strutGlow[idx] + beatStrutAdd
+				if absf(newGlow - _strutLastGlow[idx]) > 0.0002 or absf(lockFlash - _strutLastFlash[idx]) > 0.0002:
+					sMM.set_instance_custom_data(idx, Color(newGlow, _strutRole[idx], lockFlash, 0.0))
+					_strutLastGlow[idx] = newGlow
+					_strutLastFlash[idx] = lockFlash
+			_dimStrutsAllHidden = not anyStrutVis
+			_dimStrutsAllSettled = allSettled
+			_dimStrutsLastBeat = beat
+			if dimStrutsMM.visible != anyStrutVis:
+				dimStrutsMM.visible = anyStrutVis
 
 	if is_instance_valid(dimPlanesMM):
-		var plMM: MultiMesh = dimPlanesMM.multimesh
-		for idx: int in range(dimensionPlanes.size()):
-			var entry: Dictionary = dimensionPlanes[idx]
-			var tStart: float = float(entry["tStart"])
-			var tEnd: float = float(entry["tEnd"])
-			var u: float = smoothStepRange(tStart, tEnd, evalT)
-			if u <= 0.002:
-				plMM.set_instance_transform(idx, hiddenTransform())
-				plMM.set_instance_custom_data(idx, Color(0.0, 1.0, 1.0, 0.0))
-				continue
-			var center: Vector3 = entry["center"] as Vector3
-			var axisU: Vector3 = entry["axisU"] as Vector3
-			var axisV: Vector3 = entry["axisV"] as Vector3
-			var sizeU: float = float(entry["sizeU"])
-			var sizeV: float = float(entry["sizeV"])
-			var curSizeV: float = maxf(0.02, sizeV * u)
-			var shiftV: Vector3 = axisV * (-0.5 * sizeV * (1.0 - u))
-			var axisN: Vector3 = axisU.cross(axisV).normalized()
-			var b: Basis = Basis(axisU * sizeU, axisV * curSizeV, axisN)
-			plMM.set_instance_transform(idx, Transform3D(b, center + shiftV))
-			plMM.set_instance_color(idx, entry["col"] as Color)
-			plMM.set_instance_custom_data(idx, Color(u, sizeU, sizeV, beat + dimSurge * 0.45))
+		var planeCount: int = _planeState.size()
+		if planeCount > 0 and not (evalT < _dimPlanesMinStart and _dimPlanesAllHidden):
+			var plMM: MultiMesh = dimPlanesMM.multimesh
+			var planeBeat: float = beat + dimSurge * 0.45
+			var anyPlaneVis: bool = false
+			for idx: int in range(planeCount):
+				var tStart: float = _planeTStart[idx]
+				if evalT <= tStart:
+					if _planeState[idx] != 1:
+						plMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+						plMM.set_instance_custom_data(idx, Color(0.0, 1.0, 1.0, 0.0))
+						_planeState[idx] = 1
+						_planeLastU[idx] = 0.0
+						_planeLastBeat[idx] = -1.0
+					continue
+				var tEnd: float = _planeTEnd[idx]
+				var u: float = 1.0 if evalT >= tEnd else smoothStepRange(tStart, tEnd, evalT)
+				if u <= 0.002:
+					if _planeState[idx] != 1:
+						plMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+						plMM.set_instance_custom_data(idx, Color(0.0, 1.0, 1.0, 0.0))
+						_planeState[idx] = 1
+						_planeLastU[idx] = 0.0
+						_planeLastBeat[idx] = -1.0
+					continue
+				anyPlaneVis = true
+				if u >= 0.9999:
+					if _planeState[idx] != 2:
+						plMM.set_instance_transform(idx, _planeFullTransform[idx])
+						_planeState[idx] = 2
+				else:
+					_planeState[idx] = 0
+					var sizeV: float = _planeSizeV[idx]
+					var axisV: Vector3 = _planeAxisV[idx]
+					var curSizeV: float = maxf(0.02, sizeV * u)
+					var shiftV: Vector3 = axisV * (-0.5 * sizeV * (1.0 - u))
+					plMM.set_instance_transform(idx, Transform3D(Basis(_planeColU[idx], axisV * curSizeV, _planeAxisN[idx]), _planeCenter[idx] + shiftV))
+				if absf(u - _planeLastU[idx]) > 0.0002 or absf(planeBeat - _planeLastBeat[idx]) > 0.0002:
+					plMM.set_instance_custom_data(idx, Color(u, _planeSizeU[idx], _planeSizeV[idx], planeBeat))
+					_planeLastU[idx] = u
+					_planeLastBeat[idx] = planeBeat
+			_dimPlanesAllHidden = not anyPlaneVis
+			if dimPlanesMM.visible != anyPlaneVis:
+				dimPlanesMM.visible = anyPlaneVis
 
 	if is_instance_valid(dimSparksMM):
-		var spMM: MultiMesh = dimSparksMM.multimesh
-		for idx: int in range(dimensionSparks.size()):
-			var entry: Dictionary = dimensionSparks[idx]
-			var tStart: float = float(entry["tStart"])
-			var tEnd: float = float(entry["tEnd"])
-			var baseScale: float = float(entry["scale"])
-			var isJewel: bool = bool(entry["isPortalJewel"])
-			if isJewel:
-				var appear: float = smoothStepRange(tStart, tEnd, evalT)
-				var fadeOut: float = 1.0 - smoothStepRange(36.2, 38.8, evalT)
-				var env: float = appear * fadeOut
-				if env <= 0.005:
-					spMM.set_instance_transform(idx, hiddenTransform())
-					spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
-					continue
-				var jewelPos: Vector3 = entry["pA"] as Vector3
-				var s: float = baseScale * appear * (1.0 + dimSurge * 0.35 + beat * 0.16)
-				var b: Basis = Basis(Vector3.UP, evalT * 1.9 + float(idx)) * Basis(Vector3.RIGHT, 0.55) * Basis.from_scale(Vector3.ONE * s)
-				spMM.set_instance_transform(idx, Transform3D(b, jewelPos))
-				spMM.set_instance_color(idx, entry["col"] as Color)
-				spMM.set_instance_custom_data(idx, Color(env * (0.78 + dimSurge * 0.52), 0.0, 0.0, 0.0))
-			else:
-				var u: float = clampf((evalT - tStart) / maxf(0.01, tEnd - tStart), 0.0, 1.0)
-				var envSpark: float = sin(u * PI)
-				if envSpark <= 0.01 or evalT < tStart or evalT > tEnd:
-					spMM.set_instance_transform(idx, hiddenTransform())
-					spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
-					continue
-				var pA: Vector3 = entry["pA"] as Vector3
-				var pB: Vector3 = entry["pB"] as Vector3
-				var headPos: Vector3 = pA.lerp(pB, u)
-				var s: float = baseScale * (0.7 + 0.55 * envSpark)
-				var b: Basis = Basis(Vector3.UP, evalT * 6.5) * Basis.from_scale(Vector3.ONE * s)
-				spMM.set_instance_transform(idx, Transform3D(b, headPos))
-				spMM.set_instance_color(idx, entry["col"] as Color)
-				spMM.set_instance_custom_data(idx, Color(envSpark, 0.0, 0.0, 0.0))
+		var sparkCount: int = _sparkWasHidden.size()
+		if sparkCount > 0 and not (evalT < _dimSparksMinStart and _dimSparksAllHidden):
+			var spMM: MultiMesh = dimSparksMM.multimesh
+			var anySparkVis: bool = false
+			var jewelFadeOut: float = 1.0 - smoothStepRange(36.2, 38.8, evalT)
+			for idx: int in range(sparkCount):
+				var tStart: float = _sparkTStart[idx]
+				var tEnd: float = _sparkTEnd[idx]
+				var baseScale: float = _sparkScale[idx]
+				if _sparkIsJewel[idx] != 0:
+					if evalT <= tStart or jewelFadeOut <= 0.005:
+						if _sparkWasHidden[idx] == 0:
+							spMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+							spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
+							_sparkWasHidden[idx] = 1
+						continue
+					var appear: float = 1.0 if evalT >= tEnd else smoothStepRange(tStart, tEnd, evalT)
+					var env: float = appear * jewelFadeOut
+					if env <= 0.005:
+						if _sparkWasHidden[idx] == 0:
+							spMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+							spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
+							_sparkWasHidden[idx] = 1
+						continue
+					_sparkWasHidden[idx] = 0
+					anySparkVis = true
+					var s: float = baseScale * appear * (1.0 + dimSurge * 0.35 + beat * 0.16)
+					var jb: Basis = Basis(Vector3.UP, evalT * 1.9 + float(idx)) * _sparkJewelTilt
+					spMM.set_instance_transform(idx, Transform3D(Basis(jb.x * s, jb.y * s, jb.z * s), _sparkPA[idx]))
+					spMM.set_instance_custom_data(idx, Color(env * (0.78 + dimSurge * 0.52), 0.0, 0.0, 0.0))
+				else:
+					if evalT < tStart or evalT > tEnd:
+						if _sparkWasHidden[idx] == 0:
+							spMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+							spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
+							_sparkWasHidden[idx] = 1
+						continue
+					var u: float = clampf((evalT - tStart) / maxf(0.01, tEnd - tStart), 0.0, 1.0)
+					var envSpark: float = sin(u * PI)
+					if envSpark <= 0.01:
+						if _sparkWasHidden[idx] == 0:
+							spMM.set_instance_transform(idx, HIDDEN_TRANSFORM)
+							spMM.set_instance_custom_data(idx, Color(0.0, 0.0, 0.0, 0.0))
+							_sparkWasHidden[idx] = 1
+						continue
+					_sparkWasHidden[idx] = 0
+					anySparkVis = true
+					var headPos: Vector3 = _sparkPA[idx].lerp(_sparkPB[idx], u)
+					var s: float = baseScale * (0.7 + 0.55 * envSpark)
+					var sb: Basis = Basis(Vector3.UP, evalT * 6.5)
+					spMM.set_instance_transform(idx, Transform3D(Basis(sb.x * s, sb.y * s, sb.z * s), headPos))
+					spMM.set_instance_custom_data(idx, Color(envSpark, 0.0, 0.0, 0.0))
+			_dimSparksAllHidden = not anySparkVis
+			if dimSparksMM.visible != anySparkVis:
+				dimSparksMM.visible = anySparkVis

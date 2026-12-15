@@ -19,7 +19,7 @@ const CROWN_INSIDE_GOLD: Color = Color(1.0, 0.85, 0.14, 1.0)
 
 static var sharedDiamondMaterial: ShaderMaterial = null
 static var sharedCrownMaterial: StandardMaterial3D = null
-static var sharedShadowMaterial: ShaderMaterial = null
+static var sharedShadowMaterial: StandardMaterial3D = null
 
 var kind: String = "diamond"
 var itemIndex: int = 0
@@ -68,24 +68,31 @@ static func getCrownMaterial() -> StandardMaterial3D:
 		sharedCrownMaterial.emission_energy_multiplier = 0.72
 	return sharedCrownMaterial
 
-static func getShadowMaterial() -> ShaderMaterial:
+static func getShadowMaterial() -> StandardMaterial3D:
 	if sharedShadowMaterial == null:
-		var shader: Shader = Shader.new()
-		shader.code = """shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
-void fragment() {
-	vec2 centered = UV * 2.0 - vec2(1.0);
-	float dist = length(centered);
-	if (dist >= 1.0) {
-		discard;
-	}
-	float falloff = pow(1.0 - smoothstep(0.08, 1.0, dist), 1.75);
-	ALBEDO = vec3(0.03, 0.04, 0.07);
-	ALPHA = falloff * 0.42;
-}
-"""
-		sharedShadowMaterial = ShaderMaterial.new()
-		sharedShadowMaterial.shader = shader
+		var tex: GradientTexture2D = GradientTexture2D.new()
+		tex.width = 64
+		tex.height = 64
+		tex.fill = GradientTexture2D.FILL_RADIAL
+		tex.fill_from = Vector2(0.5, 0.5)
+		tex.fill_to = Vector2(1.0, 0.5)
+		var grad: Gradient = Gradient.new()
+		var offsets: PackedFloat32Array = PackedFloat32Array([0.0, 0.08, 0.22, 0.38, 0.54, 0.70, 0.85, 1.0])
+		var colors: PackedColorArray = PackedColorArray()
+		for r: float in offsets:
+			var falloff: float = pow(1.0 - smoothstep(0.08, 1.0, r), 1.75)
+			colors.append(Color(0.03, 0.04, 0.07, falloff * 0.42))
+		grad.offsets = offsets
+		grad.colors = colors
+		tex.gradient = grad
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.albedo_texture = tex
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mat.texture_repeat = false
+		sharedShadowMaterial = mat
 	return sharedShadowMaterial
 
 static func stripLegacyEmblemPlinth(node: Node3D) -> void:

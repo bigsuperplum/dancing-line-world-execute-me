@@ -20,12 +20,14 @@ const BAR_SECONDS: float = 1.84615384
 const BEAT_OFFSET: float = 0.213
 const EXECUTION_SCREEN_SHADER_PATH: String = "res://Levels/WorldExecuteMe/ExecutionScreen.gdshader"
 const CIRCUIT_FLOOR_SHADER: Shader = preload("res://Levels/WorldExecuteMe/CircuitFloor.gdshader")
+const HIDDEN_XFORM: Transform3D = Transform3D(Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)), Vector3(0.0, -500.0, 0.0))
 
 static var sharedStoryData: Dictionary = {}
 static var sharedTextFont: FontFile = null
 static var sharedUnitCube: BoxMesh = null
 static var sharedUnitSphere: SphereMesh = null
 static var sharedRingMeshes: Dictionary = {}
+static var sharedStoryAddShader: Shader = null
 
 var groups: Array[Node3D] = []
 var level: Node3D
@@ -106,6 +108,7 @@ var crystalJewelBase: Vector3 = Vector3.ZERO
 var crystalShatterMM: MultiMeshInstance3D
 var crystalShatterMat: StandardMaterial3D
 var crystalShatterShards: Array[Dictionary] = []
+var crystalShardHidden: PackedByteArray = PackedByteArray()
 const TRASH_HOVER_SCALE: float = 0.80
 var trashGroupNode: Node3D
 var trashLidPivot: Node3D
@@ -438,6 +441,89 @@ func cone(parent: Node3D, position: Vector3, bottom: float, top: float, height: 
 	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(view)
 	return view
+
+func _beamTransform(from: Vector3, to: Vector3, width: float) -> Transform3D:
+	var delta: Vector3 = to - from
+	var helper: Vector3 = Vector3.RIGHT if absf(delta.normalized().dot(Vector3.UP)) > 0.98 else Vector3.UP
+	return Transform3D(Basis.looking_at(delta, helper) * Basis.from_scale(Vector3(width, width, delta.length())), (from + to) * 0.5)
+
+func createStaticMultiMesh(parent: Node3D, nodeName: String, meshRes: Mesh, mat: Material, transforms: Array[Transform3D]) -> MultiMeshInstance3D:
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = false
+	mm.mesh = meshRes
+	mm.instance_count = transforms.size()
+	for i: int in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i])
+	var view: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	view.name = nodeName
+	view.multimesh = mm
+	view.material_override = mat
+	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(view)
+	return view
+
+func _getStoryAddShader() -> Shader:
+	if sharedStoryAddShader == null:
+		var sh: Shader = Shader.new()
+		sh.code = """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_never, blend_add, unshaded, fog_disabled;
+
+uniform float u_mode = 0.0;
+uniform highp float songTime = 0.0;
+uniform float disMix = 0.0;
+uniform float swallowPulse = 0.0;
+uniform vec3 u_beam_color = vec3(0.98, 0.90, 0.68);
+uniform float u_strength = 0.22;
+uniform highp float u_song_time = 0.0;
+uniform float u_beat_pulse = 0.0;
+
+varying vec3 v_col;
+varying vec2 v_uv;
+
+void vertex() {
+	v_col = COLOR.rgb;
+	v_uv = UV;
+}
+
+void fragment() {
+	float viewDist = length(VERTEX);
+	if (u_mode < 0.5) {
+		float fogAtten = 1.0 - smoothstep(46.0, 82.0, viewDist);
+		float pulse = 0.78 + 0.22 * sin(songTime * 6.5) + swallowPulse * 0.65;
+		vec3 col = mix(vec3(0.28, 0.92, 0.98), vec3(1.00, 0.30, 0.48), disMix);
+		col = mix(col, vec3(1.00, 0.72, 0.42), swallowPulse * 0.45);
+		ALBEDO = col * (1.15 * pulse) * fogAtten;
+		ALPHA = clamp(0.72 * pulse * fogAtten, 0.0, 0.92);
+	} else if (u_mode < 1.5) {
+		float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+		float softEdge = pow(ndv, 1.6);
+		float vFade = smoothstep(0.0, 0.25, v_uv.y) * smoothstep(1.0, 0.22, v_uv.y);
+		float fogAtten = 1.0 - smoothstep(48.0, 88.0, viewDist);
+		ALBEDO = u_beam_color * softEdge * vFade * u_strength * fogAtten;
+		ALPHA = clamp(softEdge * vFade * u_strength * fogAtten, 0.0, 0.35);
+	} else if (u_mode < 2.5) {
+		float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+		float fres = pow(1.0 - ndv, 2.5);
+		float edgeStrip = 1.0 - smoothstep(0.02, 0.08, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
+		float fogAtten = 1.0 - smoothstep(46.0, 84.0, viewDist);
+		float intensity = (0.14 + fres * 0.56 + edgeStrip * 0.68) * (0.78 + 0.34 * u_beat_pulse) * fogAtten;
+		ALBEDO = v_col * intensity;
+		ALPHA = clamp(intensity * 0.62, 0.0, 0.72);
+	} else {
+		float travel = exp(-pow(fract(v_uv.x - u_song_time * 1.65) - 0.5, 2.0) * 26.0);
+		float endFade = smoothstep(0.0, 0.12, v_uv.x) * smoothstep(1.0, 0.88, v_uv.x);
+		float fogAtten = 1.0 - smoothstep(46.0, 84.0, viewDist);
+		vec3 goldCol = mix(vec3(0.96, 0.72, 0.24), vec3(1.0, 0.96, 0.84), travel * 0.75);
+		float lum = (0.32 + travel * 0.85 + u_beat_pulse * 0.28) * endFade * fogAtten;
+		ALBEDO = goldCol * lum;
+		ALPHA = clamp(lum * 0.78, 0.0, 0.88);
+	}
+}
+"""
+		sharedStoryAddShader = sh
+	return sharedStoryAddShader
 
 func beam(parent: Node3D, from: Vector3, to: Vector3, width: float, color: Color, emission: float = 0.0) -> MeshInstance3D:
 	var delta: Vector3 = to - from
@@ -890,16 +976,27 @@ func buildCalendar(group: Node3D) -> void:
 
 func buildUnite(group: Node3D) -> void:
 	plinth(group)
+	var cyanBeams: Array[Transform3D] = []
+	var goldBeams: Array[Transform3D] = []
+	var coneXforms: Array[Transform3D] = []
 	for side: float in [-1.0, 1.0]:
-		var color: Color = CYAN if side < 0.0 else GOLD
+		var targetBeams: Array[Transform3D] = cyanBeams if side < 0.0 else goldBeams
 		for index: int in range(12):
 			var p: float = float(index) / 12.0
 			var q: float = float(index + 1) / 12.0
 			var from: Vector3 = Vector3(side * 3.7 * (1.0 - p), 1.0 + p * 3.1, -3.7 + p * 7.4)
 			var to: Vector3 = Vector3(side * 3.7 * (1.0 - q), 1.0 + q * 3.1, -3.7 + q * 7.4)
-			beam(group, from, to, 0.14, color, 0.35)
+			targetBeams.append(_beamTransform(from, to, 0.14))
 		for index: int in range(3):
-			cone(group, Vector3(side * 3.7, 0.65, -3.7 + float(index) * 1.3), 0.4, 0.15, 1.2, SLATE)
+			coneXforms.append(Transform3D(Basis.IDENTITY, Vector3(side * 3.7, 0.65, -3.7 + float(index) * 1.3)))
+	createStaticMultiMesh(group, "UniteBeamsCyanMM", unitCube, material(CYAN, 0.35), cyanBeams)
+	createStaticMultiMesh(group, "UniteBeamsGoldMM", unitCube, material(GOLD, 0.35), goldBeams)
+	var uniteConeMesh: CylinderMesh = CylinderMesh.new()
+	uniteConeMesh.bottom_radius = 0.4
+	uniteConeMesh.top_radius = 0.15
+	uniteConeMesh.height = 1.2
+	uniteConeMesh.radial_segments = 16
+	createStaticMultiMesh(group, "UniteConesMM", uniteConeMesh, material(SLATE), coneXforms)
 	sphere(group, Vector3(0.0, 4.1, 3.7), Vector3.ONE * 0.65, CERAMIC, 0.65)
 	ring(group, Vector3(0.0, 4.1, 3.7), 1.2, 0.12, CERAMIC, true, 0.2)
 
@@ -910,19 +1007,30 @@ func leaf(parent: Node3D, position: Vector3, angle: float, color: Color, length:
 func buildGarden(group: Node3D) -> void:
 	plinth(group, Vector2(11.4, 9.2))
 	const PROP_Z: float = 1.15
+	var pedXforms: Array[Transform3D] = []
+	var lineXforms: Array[Transform3D] = []
 	for index: int in range(3):
 		var x: float = -4.4 + float(index) * 4.4
-		cone(group, Vector3(x, 0.45, PROP_Z), 1.1, 1.35, 0.9, SLATE)
-		beam(group, Vector3(x, 0.06, PROP_Z), Vector3(x, 0.06, 4.10), 0.09, GREEN, 0.2)
-	beam(group, Vector3(-4.4, 0.06, 4.10), Vector3(4.4, 0.06, 4.10), 0.09, GREEN, 0.2)
+		pedXforms.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.45, PROP_Z)))
+		lineXforms.append(_beamTransform(Vector3(x, 0.06, PROP_Z), Vector3(x, 0.06, 4.10), 0.09))
+	lineXforms.append(_beamTransform(Vector3(-4.4, 0.06, 4.10), Vector3(4.4, 0.06, 4.10), 0.09))
+	var pedMesh: CylinderMesh = CylinderMesh.new()
+	pedMesh.bottom_radius = 1.1
+	pedMesh.top_radius = 1.35
+	pedMesh.height = 0.9
+	pedMesh.radial_segments = 16
+	createStaticMultiMesh(group, "GardenPedestalsMM", pedMesh, material(SLATE), pedXforms)
+	createStaticMultiMesh(group, "GardenLinesMM", unitCube, material(GREEN, 0.2), lineXforms)
 	var eggplant: MeshInstance3D = sphere(group, Vector3(-4.4, 2.2, PROP_Z), Vector3(1.6, 3.0, 1.5), Color("7f65a3"))
 	eggplant.rotation.z = -0.23
+	var leafXforms: Array[Transform3D] = []
 	for index: int in range(5):
-		leaf(group, Vector3(-4.4, 3.45, PROP_Z), float(index) * TAU / 5.0, GREEN, 1.2)
+		leafXforms.append(Transform3D(Basis(Vector3.UP, float(index) * TAU / 5.0) * Basis.from_scale(Vector3(0.35, 0.12, 1.2)), Vector3(-4.4, 3.45, PROP_Z)))
 	cone(group, Vector3(-4.4, 3.8, PROP_Z), 0.14, 0.09, 0.9, GREEN)
 	sphere(group, Vector3(0.0, 2.0, PROP_Z), Vector3(2.7, 2.35, 2.7), Color("cd6470"))
 	for index: int in range(6):
-		leaf(group, Vector3(0.0, 3.05, PROP_Z), float(index) * TAU / 6.0, GREEN, 1.5)
+		leafXforms.append(Transform3D(Basis(Vector3.UP, float(index) * TAU / 6.0) * Basis.from_scale(Vector3(0.35, 0.12, 1.5)), Vector3(0.0, 3.05, PROP_Z)))
+	createStaticMultiMesh(group, "GardenLeavesMM", unitSphere, material(GREEN), leafXforms)
 	cone(group, Vector3(4.4, 1.7, PROP_Z), 1.05, 1.3, 2.5, CERAMIC)
 	ring(group, Vector3(4.4, 3.0, PROP_Z), 1.24, 0.16, CERAMIC)
 	sphere(group, Vector3(4.4, 2.95, PROP_Z), Vector3(2.15, 0.07, 2.15), Color("77584a"))
@@ -930,14 +1038,28 @@ func buildGarden(group: Node3D) -> void:
 	var cat: Node3D = Node3D.new()
 	cat.position = Vector3(2.0, 0.0, 3.60)
 	group.add_child(cat)
-	sphere(cat, Vector3(0.0, 0.8, 0.0), Vector3(1.3, 1.65, 1.2), CERAMIC)
-	sphere(cat, Vector3(0.0, 1.9, 0.0), Vector3(1.5, 1.3, 1.3), CERAMIC)
+	var catBodyXforms: Array[Transform3D] = [
+		Transform3D(Basis.from_scale(Vector3(1.3, 1.65, 1.2)), Vector3(0.0, 0.8, 0.0)),
+		Transform3D(Basis.from_scale(Vector3(1.5, 1.3, 1.3)), Vector3(0.0, 1.9, 0.0)),
+	]
+	createStaticMultiMesh(cat, "CatBodyMM", unitSphere, material(CERAMIC), catBodyXforms)
+	var earMesh: CylinderMesh = CylinderMesh.new()
+	earMesh.bottom_radius = 0.32
+	earMesh.top_radius = 0.0
+	earMesh.height = 0.75
+	earMesh.radial_segments = 16
+	var earXforms: Array[Transform3D] = []
+	var eyeXforms: Array[Transform3D] = []
 	for side: float in [-1.0, 1.0]:
-		var ear: MeshInstance3D = cone(cat, Vector3(side * 0.48, 2.65, 0.0), 0.32, 0.0, 0.75, CERAMIC)
-		ear.rotation.z = -side * 0.2
-		sphere(cat, Vector3(side * 0.28, 2.0, 0.59), Vector3(0.12, 0.18, 0.06), OBSIDIAN)
-	beam(cat, Vector3(0.45, 0.4, -0.3), Vector3(1.7, 0.6, -0.8), 0.22, CERAMIC)
-	beam(cat, Vector3(1.7, 0.6, -0.8), Vector3(1.7, 1.3, -0.8), 0.22, CERAMIC)
+		earXforms.append(Transform3D(Basis(Vector3.BACK, -side * 0.2), Vector3(side * 0.48, 2.65, 0.0)))
+		eyeXforms.append(Transform3D(Basis.from_scale(Vector3(0.12, 0.18, 0.06)), Vector3(side * 0.28, 2.0, 0.59)))
+	createStaticMultiMesh(cat, "CatEarsMM", earMesh, material(CERAMIC), earXforms)
+	createStaticMultiMesh(cat, "CatEyesMM", unitSphere, material(OBSIDIAN), eyeXforms)
+	var tailXforms: Array[Transform3D] = [
+		_beamTransform(Vector3(0.45, 0.4, -0.3), Vector3(1.7, 0.6, -0.8), 0.22),
+		_beamTransform(Vector3(1.7, 0.6, -0.8), Vector3(1.7, 1.3, -0.8), 0.22),
+	]
+	createStaticMultiMesh(cat, "CatTailMM", unitCube, material(CERAMIC), tailXforms)
 	rotatePart(cat, "cat")
 
 func buildAngel(group: Node3D) -> void:
@@ -948,11 +1070,13 @@ func buildAngel(group: Node3D) -> void:
 	cone(angel, Vector3(0.0, 0.4, 0.0), 1.0, 0.18, 2.1, CERAMIC)
 	sphere(angel, Vector3(0.0, 1.8, 0.0), Vector3.ONE * 0.9, CERAMIC)
 	ring(angel, Vector3(0.0, 2.6, 0.0), 0.85, 0.10, GOLD, false, 0.6)
+	var featherXforms: Array[Transform3D] = []
 	for side: float in [-1.0, 1.0]:
 		for feather: int in range(6):
 			var from: Vector3 = Vector3(side * 0.4, 0.5, 0.0)
 			var to: Vector3 = Vector3(side * (2.0 + float(feather) * 0.45), 1.8 - float(feather) * 0.30, -0.15 * float(feather))
-			beam(angel, from, to, 0.35, CERAMIC)
+			featherXforms.append(_beamTransform(from, to, 0.35))
+	createStaticMultiMesh(angel, "AngelFeathersMM", unitCube, material(CERAMIC), featherXforms)
 	rotatePart(angel, "hover")
 
 func buildConfiguration(group: Node3D) -> void:
@@ -1001,11 +1125,14 @@ func buildVibration(group: Node3D) -> void:
 	rack.name = "SpectrumRack"
 	rack.rotation.y = 0.28
 	group.add_child(rack)
+	var padXforms: Array[Transform3D] = []
+	var padScale: Basis = Basis.from_scale(Vector3(0.35, 0.1, 1.0))
 	for index: int in range(19):
 		var x: float = -5.7 + float(index) * 0.63
 		var column: MeshInstance3D = box(rack, Vector3(x, 1.6, 0.0), Vector3(0.33, 3.0, 0.7), CYAN if index % 3 else CERAMIC, 0.2)
 		rotatePart(column, "spectrum", index)
-		box(rack, Vector3(x, 0.08, 1.4), Vector3(0.35, 0.1, 1.0), SLATE)
+		padXforms.append(Transform3D(padScale, Vector3(x, 0.08, 1.4)))
+	createStaticMultiMesh(rack, "SpectrumPadsMM", unitCube, material(SLATE), padXforms)
 	beam(rack, Vector3(-6.1, 0.12, 0.0), Vector3(6.1, 0.12, 0.0), 0.06, GOLD, 0.2)
 
 func buildIsolation(group: Node3D) -> void:
@@ -1070,26 +1197,12 @@ func trashTransformAt(time: float) -> Transform3D:
 	return Transform3D(Basis(across, Vector3.UP, along) * pitchTilt * Basis.from_scale(Vector3.ONE * TRASH_HOVER_SCALE), trashWorldPosAt(time))
 
 func createTrashHoverMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_add, depth_draw_never, fog_disabled;
-
-uniform float songTime = 0.0;
-uniform float disMix = 0.0;
-uniform float swallowPulse = 0.0;
-
-void fragment() {
-	float fogAtten = 1.0 - smoothstep(46.0, 82.0, length(VERTEX));
-	float pulse = 0.78 + 0.22 * sin(songTime * 6.5) + swallowPulse * 0.65;
-	vec3 col = mix(vec3(0.28, 0.92, 0.98), vec3(1.00, 0.30, 0.48), disMix);
-	col = mix(col, vec3(1.00, 0.72, 0.42), swallowPulse * 0.45);
-	ALBEDO = col * (1.15 * pulse) * fogAtten;
-	ALPHA = clamp(0.72 * pulse * fogAtten, 0.0, 0.92);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = _getStoryAddShader()
+	mat.set_shader_parameter(&"u_mode", 0.0)
+	mat.set_shader_parameter(&"songTime", 0.0)
+	mat.set_shader_parameter(&"disMix", 0.0)
+	mat.set_shader_parameter(&"swallowPulse", 0.0)
 	return mat
 
 func updateTrashEffects(time: float) -> void:
@@ -1531,31 +1644,9 @@ func buildOctahedronMesh(radius: float) -> ArrayMesh:
 	return st.commit()
 
 func createFresnelBeamConeMaterial(col: Color) -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, depth_draw_never, blend_add, unshaded, fog_disabled;
-
-uniform vec3 u_beam_color = vec3(0.98, 0.90, 0.68);
-uniform float u_strength = 0.22;
-
-varying vec2 v_uv;
-
-void vertex() {
-	v_uv = UV;
-}
-
-void fragment() {
-	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
-	float softEdge = pow(ndv, 1.6);
-	float vFade = smoothstep(0.0, 0.25, v_uv.y) * smoothstep(1.0, 0.22, v_uv.y);
-	float fogAtten = 1.0 - smoothstep(48.0, 88.0, length(VERTEX));
-	ALBEDO = u_beam_color * softEdge * vFade * u_strength * fogAtten;
-	ALPHA = clamp(softEdge * vFade * u_strength * fogAtten, 0.0, 0.35);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = _getStoryAddShader()
+	mat.set_shader_parameter(&"u_mode", 1.0)
 	mat.set_shader_parameter(&"u_beam_color", Vector3(col.r, col.g, col.b))
 	mat.set_shader_parameter(&"u_strength", 0.22)
 	return mat
@@ -3030,61 +3121,16 @@ func buildExtendedSynesthesiaArches() -> void:
 	buildT07StimulationsAndTangentFolds()
 
 func createFresnelPrismMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, depth_draw_never, blend_add, unshaded, fog_disabled;
-
-uniform float u_beat_pulse = 0.0;
-varying vec3 v_col;
-varying vec2 v_uv;
-
-void vertex() {
-	v_col = COLOR.rgb;
-	v_uv = UV;
-}
-
-void fragment() {
-	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
-	float fres = pow(1.0 - ndv, 2.5);
-	float edgeStrip = 1.0 - smoothstep(0.02, 0.08, min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)));
-	float fogAtten = 1.0 - smoothstep(46.0, 84.0, length(VERTEX));
-	float intensity = (0.14 + fres * 0.56 + edgeStrip * 0.68) * (0.78 + 0.34 * u_beat_pulse) * fogAtten;
-	ALBEDO = v_col * intensity;
-	ALPHA = clamp(intensity * 0.62, 0.0, 0.72);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = _getStoryAddShader()
+	mat.set_shader_parameter(&"u_mode", 2.0)
 	mat.set_shader_parameter(&"u_beat_pulse", 0.0)
 	return mat
 
 func createGoldenArcMaterial() -> ShaderMaterial:
-	var shader: Shader = Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode cull_disabled, depth_draw_never, blend_add, unshaded, fog_disabled;
-
-uniform highp float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-varying vec2 v_uv;
-
-void vertex() {
-	v_uv = UV;
-}
-
-void fragment() {
-	float travel = exp(-pow(fract(v_uv.x - u_song_time * 1.65) - 0.5, 2.0) * 26.0);
-	float endFade = smoothstep(0.0, 0.12, v_uv.x) * smoothstep(1.0, 0.88, v_uv.x);
-	float fogAtten = 1.0 - smoothstep(46.0, 84.0, length(VERTEX));
-	vec3 goldCol = mix(vec3(0.96, 0.72, 0.24), vec3(1.0, 0.96, 0.84), travel * 0.75);
-	float lum = (0.32 + travel * 0.85 + u_beat_pulse * 0.28) * endFade * fogAtten;
-	ALBEDO = goldCol * lum;
-	ALPHA = clamp(lum * 0.78, 0.0, 0.88);
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	mat.shader = _getStoryAddShader()
+	mat.set_shader_parameter(&"u_mode", 3.0)
 	mat.set_shader_parameter(&"u_song_time", 0.0)
 	mat.set_shader_parameter(&"u_beat_pulse", 0.0)
 	return mat
@@ -4440,16 +4486,19 @@ func updateWorld(time: float, playerPosition: Vector3, _delta: float, voice: flo
 				updateTrashEffects(time)
 			group.set_meta("phase", clampf((time - 118.32) / maxf(0.1, 126.20 - 118.32), 0.0, 1.0))
 			continue
-		group.visible = time >= start - 1.25 and time <= end + 1.5
+		var wantVis: bool = time >= start - 1.25 and time <= end + 1.5
 		if kindStr == "calendar":
 			group.scale = Vector3.ONE * lerpf(0.74,0.01,smoothstep(55.02,55.78,time))
-			group.visible = group.visible and time < 55.78
-		if kindStr == "count" and group.visible:
+			wantVis = wantVis and time < 55.78
+		if kindStr == "count" and wantVis:
 			var cache: Dictionary = movingAnchors[group.get_instance_id()]
 			var leadTime: float = time + 0.45
 			group.global_transform = sampleMovingAnchor(cache, leadTime)
-		group.visible = group.visible and group.global_position.distance_squared_to(playerPosition) < 190.0 * 190.0
-		group.set_meta("phase", clampf((time - start) / maxf(0.1, end - start), 0.0, 1.0))
+		wantVis = wantVis and group.global_position.distance_squared_to(playerPosition) < 190.0 * 190.0
+		if group.visible != wantVis:
+			group.visible = wantVis
+		if wantVis:
+			group.set_meta("phase", clampf((time - start) / maxf(0.1, end - start), 0.0, 1.0))
 	for item: Dictionary in movingParts:
 		var group: Node3D = item["group"]
 		if not group.visible:
@@ -4564,7 +4613,9 @@ func updateWorld(time: float, playerPosition: Vector3, _delta: float, voice: flo
 		if pierNode.visible != showPier:
 			pierNode.visible = showPier
 		if showPier:
-			pierNode.global_transform = hostGroup.global_transform
+			var hostXform: Transform3D = hostGroup.global_transform
+			if pierNode.global_transform != hostXform:
+				pierNode.global_transform = hostXform
 	lastUpdateTime = time
 
 func stepPulse(value: float) -> float:
@@ -4816,9 +4867,11 @@ func buildLoveSanctuaryShatter() -> void:
 	mm.use_colors = true
 	mm.mesh = buildLoveShardPrismMesh()
 	mm.instance_count = crystalShatterShards.size()
+	crystalShardHidden.resize(crystalShatterShards.size())
+	crystalShardHidden.fill(1)
 	for idx: int in range(crystalShatterShards.size()):
 		mm.set_instance_color(idx, crystalShatterShards[idx]["color"] as Color)
-		mm.set_instance_transform(idx, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+		mm.set_instance_transform(idx, HIDDEN_XFORM)
 
 	crystalShatterMat = StandardMaterial3D.new()
 	crystalShatterMat.vertex_color_use_as_albedo = true
@@ -4928,23 +4981,28 @@ func updateCrystalLoveSanctuary(time: float, _rhythmState: Dictionary) -> void:
 	if is_instance_valid(crystalShatterMM):
 		var dtShatter: float = time - LOVE_SHATTER_TIME
 		var showShards: bool = shattered and dtShatter <= 1.88
-		crystalShatterMM.visible = showShards
+		if crystalShatterMM.visible != showShards:
+			crystalShatterMM.visible = showShards
 		if showShards:
 			if crystalShatterMat != null:
 				var coolU: float = smoothstep(0.0, 0.48, dtShatter)
 				crystalShatterMat.emission = Color("fff2f8").lerp(Color("52a8e8"), coolU)
 				crystalShatterMat.emission_energy_multiplier = lerpf(1.35, 0.18, coolU)
 			var mm: MultiMesh = crystalShatterMM.multimesh
+			var halfDtShatSq: float = 0.5 * dtShatter * dtShatter
 			for idx: int in range(crystalShatterShards.size()):
 				var sh: Dictionary = crystalShatterShards[idx]
 				var life: float = float(sh["life"])
 				if dtShatter >= life:
-					mm.set_instance_transform(idx, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+					if crystalShardHidden[idx] == 0:
+						mm.set_instance_transform(idx, HIDDEN_XFORM)
+						crystalShardHidden[idx] = 1
 					continue
+				crystalShardHidden[idx] = 0
 				var orig: Vector3 = sh["origin"] as Vector3
 				var vel: Vector3 = sh["vel"] as Vector3
 				var grav: float = float(sh["gravity"])
-				var posS: Vector3 = orig + vel * dtShatter + Vector3(0.0, -0.5 * grav * dtShatter * dtShatter, 0.0)
+				var posS: Vector3 = orig + vel * dtShatter + Vector3(0.0, -grav * halfDtShatSq, 0.0)
 				var rot0: Vector3 = sh["rot0"] as Vector3
 				var spin: Vector3 = sh["spin"] as Vector3
 				var shrink: float = 1.0 - smoothstep(life * 0.42, life, dtShatter)

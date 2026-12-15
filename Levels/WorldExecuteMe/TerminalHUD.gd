@@ -635,7 +635,7 @@ func _process(delta: float) -> void:
 		return
 
 	var pausedWhisper: bool = get_tree() != null and get_tree().paused
-	var introWhisper: bool = is_instance_valid(timingLabel) and (timingLabel.text.begins_with("MUSIC IN") or timingLabel.text.begins_with("EXECUTING"))
+	var introWhisper: bool = is_instance_valid(timingLabel) and (timingLabel.text.begins_with("MUSIC IN") or timingLabel.text.begins_with("EXECUTING") or timingLabel.text.begins_with("正在") or timingLabel.text.begins_with("LOADING") or timingLabel.text.begins_with("PREPARING") or timingLabel.text.begins_with("WARMING"))
 
 	if is_instance_valid(autoBadgeLabel):
 		if autoPlayActive and not pausedWhisper:

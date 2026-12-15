@@ -13,6 +13,10 @@ const MOSS: Color = Color("88bd68")
 const WOOL: Color = Color("bd4a52")
 const DUSK: Color = Color("504368")
 
+const CLIP_BUCKET_SEC: float = 2.0
+const CLIP_BUCKET_COUNT: int = 60
+const STAR_BASIS: Basis = Basis(Vector3.UP, PI * 0.25)
+
 var craft: Workshop
 var deck: Node3D
 var enamel: StandardMaterial3D
@@ -49,6 +53,23 @@ var simBuildings: Array[Dictionary] = []
 var _buildLevel: Node3D
 var _buildStep: int = 0
 var _buildDone: bool = false
+var _clipStarts: PackedFloat32Array = PackedFloat32Array()
+var _clipEnds: PackedFloat32Array = PackedFloat32Array()
+var _clipBuckets: Array[PackedInt32Array] = []
+var _clipVisitStamp: PackedInt32Array = PackedInt32Array()
+var _clipVisitId: int = 0
+var _fmPillarState: int = -1
+var _fmPinkMix: float = -1.0
+var _fmBlueMix: float = -1.0
+var _fmSwapFlash: float = -1.0
+var _pieceTilesState: int = -1
+var _pieceMaxLockTime: float = 0.0
+var _cloudVeilsHidden: bool = false
+var _powerState: int = -1
+var _keyAtRest: PackedByteArray = PackedByteArray()
+var _enterBaseY: float = 0.0
+var _enterState: int = -1
+var _starAlpha: float = 1.0
 
 
 func beginBuild(level: Node3D, road: Node3D) -> void:
@@ -58,6 +79,28 @@ func beginBuild(level: Node3D, road: Node3D) -> void:
 	_buildLevel = level
 	_buildStep = 0
 	_buildDone = false
+	previous = -100.0
+	windows.clear()
+	clips.clear()
+	_clipStarts = PackedFloat32Array()
+	_clipEnds = PackedFloat32Array()
+	_clipVisitStamp = PackedInt32Array()
+	_clipVisitId = 0
+	_clipBuckets.clear()
+	_clipBuckets.resize(CLIP_BUCKET_COUNT)
+	for bk: int in range(CLIP_BUCKET_COUNT):
+		_clipBuckets[bk] = PackedInt32Array()
+	_fmPillarState = -1
+	_fmPinkMix = -1.0
+	_fmBlueMix = -1.0
+	_fmSwapFlash = -1.0
+	_pieceTilesState = -1
+	_pieceMaxLockTime = 0.0
+	_cloudVeilsHidden = false
+	_powerState = -1
+	_keyAtRest = PackedByteArray()
+	_enterState = -1
+	_starAlpha = 1.0
 	craft = Workshop.new()
 	enamel = StandardMaterial3D.new()
 	enamel.vertex_color_use_as_albedo = true
@@ -149,8 +192,23 @@ func fruit(p: Vector3, radii: Vector3, color: Color, pose: Basis = Basis.IDENTIT
 		bottom = top
 
 func interval(a: float, b: float, action: Callable) -> void:
-	windows.append(Vector2(a,b))
+	var idx: int = windows.size()
+	windows.append(Vector2(a, b))
 	clips.append(action)
+	_clipStarts.append(a)
+	_clipEnds.append(b)
+	_clipVisitStamp.append(0)
+	if _clipBuckets.size() < CLIP_BUCKET_COUNT:
+		var oldSize: int = _clipBuckets.size()
+		_clipBuckets.resize(CLIP_BUCKET_COUNT)
+		for bk: int in range(oldSize, CLIP_BUCKET_COUNT):
+			_clipBuckets[bk] = PackedInt32Array()
+	var b0: int = clampi(floori(minf(a, b) / CLIP_BUCKET_SEC), 0, CLIP_BUCKET_COUNT - 1)
+	var b1: int = clampi(floori(maxf(a, b) / CLIP_BUCKET_SEC), 0, CLIP_BUCKET_COUNT - 1)
+	for bk: int in range(b0, b1 + 1):
+		var arr: PackedInt32Array = _clipBuckets[bk]
+		arr.append(idx)
+		_clipBuckets[bk] = arr
 
 func grow(node: Node3D, a: float, b: float, axis: Vector3 = Vector3.UP) -> void:
 	interval(a,b,func(u: float) -> void:
@@ -436,6 +494,7 @@ func simulation() -> void:
 				"fillStart": sWin.x - 0.04,
 				"fillEnd": sWin.y,
 				"split": 24.0 + offset,
+				"state": -1,
 			})
 		var flapWins: Array[Vector2] = [Vector2(13.78, 13.86), Vector2(13.88, 13.95), Vector2(13.97, 14.04)]
 		for i: int in range(3):
@@ -776,6 +835,9 @@ func buildBridgeCubes() -> void:
 			split = maxf(fill + 0.55, 24.60 + (tCorner - 24.0) * 0.86)
 		var awayVec: Vector3 = deck.SIDE * float(sideSign)
 
+		var frameDoneTime: float = maxf(liftStart - 0.30, rise + 0.46)
+		var settledTime: float = maxf(frameDoneTime, fill + 0.72)
+
 		stormCubes.append({
 			"plinth": plinth,
 			"frame": frame,
@@ -790,15 +852,157 @@ func buildBridgeCubes() -> void:
 			"fill": fill,
 			"split": split,
 			"away": awayVec,
+			"frameDoneTime": frameDoneTime,
+			"settledTime": settledTime,
+			"state": -1,
+			"plinthVis": -1,
+			"frameVis": -1,
+			"buildVis": -1,
+			"lightsVis": -1,
+			"dotsVis": -1,
 		})
 
 func updateStormCubes(time: float) -> void:
 	if stormCubes.is_empty():
 		return
-	var inRange: bool = (time >= 13.5 and time <= 33.0) or (previous >= 13.5 and previous <= 33.0) or previous < -99.0
+	var tMin: float = minf(previous, time)
+	var tMax: float = maxf(previous, time)
+	var inRange: bool = previous < -99.0 or (tMax >= 13.5 and tMin <= 33.0)
 	if not inRange:
 		return
+	if previous > -99.0 and time == previous:
+		return
 	for entry: Dictionary in stormCubes:
+		var liftStart: float = float(entry["liftStart"])
+		var split: float = float(entry["split"])
+		var prevState: int = int(entry["state"])
+
+		# State 0: hidden before arrival (dtLift >= 0.90 => uSlide == 1.0, plinthVis == false)
+		if time <= liftStart - 0.90:
+			if prevState == 0:
+				continue
+			var plinth0: MeshInstance3D = entry["plinth"] as MeshInstance3D
+			var frame0: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building0: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights0: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots0: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var basePos0: Vector3 = entry["basePos"] as Vector3
+			var at0: Vector3 = entry["at"] as Vector3
+			var awayVec0: Vector3 = entry["away"] as Vector3
+			plinth0.visible = false
+			plinth0.position = basePos0 + awayVec0 * 5.8 + Vector3.DOWN * 1.1
+			frame0.visible = false
+			frame0.scale.y = 0.01
+			building0.visible = false
+			building0.scale.y = 0.01
+			lights0.visible = false
+			lights0.scale.y = 0.01
+			dots0.visible = false
+			dots0.position = at0
+			dots0.scale = Vector3.ONE
+			entry["state"] = 0
+			entry["plinthVis"] = 0
+			entry["frameVis"] = 0
+			entry["buildVis"] = 0
+			entry["lightsVis"] = 0
+			entry["dotsVis"] = 0
+			continue
+
+		# State 4: fully dissolved after split + 2.15
+		if time >= split + 2.15 and time >= liftStart - 0.30:
+			if prevState == 4:
+				continue
+			var plinth4: MeshInstance3D = entry["plinth"] as MeshInstance3D
+			var frame4: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building4: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights4: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots4: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var basePos4: Vector3 = entry["basePos"] as Vector3
+			var at4: Vector3 = entry["at"] as Vector3
+			plinth4.visible = true
+			plinth4.position = basePos4
+			frame4.visible = false
+			frame4.scale.y = 0.01
+			building4.visible = false
+			building4.scale.y = 0.01
+			lights4.visible = false
+			lights4.scale.y = 0.01
+			dots4.visible = false
+			dots4.position = at4
+			dots4.scale = Vector3.ONE
+			entry["state"] = 4
+			entry["plinthVis"] = 1
+			entry["frameVis"] = 0
+			entry["buildVis"] = 0
+			entry["lightsVis"] = 0
+			entry["dotsVis"] = 0
+			continue
+
+		var settledTime: float = float(entry["settledTime"])
+		# State 2: fully standing before split - 0.08
+		if time >= settledTime and time <= split - 0.08:
+			if prevState == 2:
+				continue
+			var plinth2: MeshInstance3D = entry["plinth"] as MeshInstance3D
+			var frame2: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building2: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights2: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots2: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var basePos2: Vector3 = entry["basePos"] as Vector3
+			var at2: Vector3 = entry["at"] as Vector3
+			plinth2.visible = true
+			plinth2.position = basePos2
+			frame2.visible = true
+			frame2.scale.y = 1.0
+			building2.visible = true
+			building2.scale.y = 1.0
+			lights2.visible = true
+			lights2.scale.y = 1.0
+			dots2.visible = false
+			dots2.position = at2
+			dots2.scale = Vector3.ONE
+			entry["state"] = 2
+			entry["plinthVis"] = 1
+			entry["frameVis"] = 1
+			entry["buildVis"] = 1
+			entry["lightsVis"] = 1
+			entry["dotsVis"] = 0
+			continue
+
+		var frameDoneTime: float = float(entry["frameDoneTime"])
+		var fill: float = float(entry["fill"])
+		# State 3: plinth + frame settled, waiting for fill
+		if time >= frameDoneTime and time <= fill and time <= split - 0.08:
+			if prevState == 3:
+				continue
+			var plinth3: MeshInstance3D = entry["plinth"] as MeshInstance3D
+			var frame3: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building3: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights3: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots3: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var basePos3: Vector3 = entry["basePos"] as Vector3
+			var at3: Vector3 = entry["at"] as Vector3
+			plinth3.visible = true
+			plinth3.position = basePos3
+			frame3.visible = true
+			frame3.scale.y = 1.0
+			building3.visible = false
+			building3.scale.y = 0.01
+			lights3.visible = false
+			lights3.scale.y = 0.01
+			dots3.visible = false
+			dots3.position = at3
+			dots3.scale = Vector3.ONE
+			entry["state"] = 3
+			entry["plinthVis"] = 1
+			entry["frameVis"] = 1
+			entry["buildVis"] = 0
+			entry["lightsVis"] = 0
+			entry["dotsVis"] = 0
+			continue
+
+		# State 1: active animation
+		entry["state"] = 1
 		var plinth: MeshInstance3D = entry["plinth"] as MeshInstance3D
 		var frame: MeshInstance3D = entry["frame"] as MeshInstance3D
 		var building: MeshInstance3D = entry["building"] as MeshInstance3D
@@ -806,10 +1010,7 @@ func updateStormCubes(time: float) -> void:
 		var dots: MeshInstance3D = entry["dots"] as MeshInstance3D
 		var basePos: Vector3 = entry["basePos"] as Vector3
 		var at: Vector3 = entry["at"] as Vector3
-		var liftStart: float = float(entry["liftStart"])
 		var rise: float = float(entry["rise"])
-		var fill: float = float(entry["fill"])
-		var split: float = float(entry["split"])
 		var awayVec: Vector3 = entry["away"] as Vector3
 
 		# Glide in from outside the concave pocket as the adjacent bridge slab locks flat (dt=0.55),
@@ -817,16 +1018,27 @@ func updateStormCubes(time: float) -> void:
 		var dtLift: float = liftStart - time
 		var uSlide: float = smoothstep(0.30, 0.90, dtLift)
 		var plinthVis: bool = uSlide < 0.995
-		plinth.visible = plinthVis
+		var pVisInt: int = 1 if plinthVis else 0
+		if int(entry["plinthVis"]) != pVisInt:
+			plinth.visible = plinthVis
+			entry["plinthVis"] = pVisInt
 		plinth.position = basePos + awayVec * (5.8 * uSlide) + Vector3.DOWN * (1.1 * uSlide)
 		if not plinthVis:
-			frame.visible = false
+			if int(entry["frameVis"]) != 0:
+				frame.visible = false
+				entry["frameVis"] = 0
 			frame.scale.y = 0.01
-			building.visible = false
+			if int(entry["buildVis"]) != 0:
+				building.visible = false
+				entry["buildVis"] = 0
 			building.scale.y = 0.01
-			lights.visible = false
+			if int(entry["lightsVis"]) != 0:
+				lights.visible = false
+				entry["lightsVis"] = 0
 			lights.scale.y = 0.01
-			dots.visible = false
+			if int(entry["dotsVis"]) != 0:
+				dots.visible = false
+				entry["dotsVis"] = 0
 			dots.position = at
 			dots.scale = Vector3.ONE
 			continue
@@ -835,23 +1047,39 @@ func updateStormCubes(time: float) -> void:
 		var frameU: float = smoothstep(rise, rise + 0.46, time) * shrink
 		var buildU: float = smoothstep(fill, fill + 0.72, time) * shrink
 
-		frame.visible = frameU > 0.004
+		var fVis: bool = frameU > 0.004
+		var fVisInt: int = 1 if fVis else 0
+		if int(entry["frameVis"]) != fVisInt:
+			frame.visible = fVis
+			entry["frameVis"] = fVisInt
 		frame.scale.y = maxf(0.01, frameU)
 
-		building.visible = buildU > 0.004
+		var bVis: bool = buildU > 0.004
+		var bVisInt: int = 1 if bVis else 0
+		if int(entry["buildVis"]) != bVisInt:
+			building.visible = bVis
+			entry["buildVis"] = bVisInt
 		building.scale.y = maxf(0.01, buildU)
 
-		lights.visible = buildU > 0.42 and time < split + 0.22
+		var lVis: bool = buildU > 0.42 and time < split + 0.22
+		var lVisInt: int = 1 if lVis else 0
+		if int(entry["lightsVis"]) != lVisInt:
+			lights.visible = lVis
+			entry["lightsVis"] = lVisInt
 		lights.scale.y = maxf(0.01, buildU)
 
 		var showDots: bool = time > split - 0.08 and time < split + 2.15
-		dots.visible = showDots
+		var dVisInt: int = 1 if showDots else 0
+		var prevDVis: int = int(entry["dotsVis"])
+		if prevDVis != dVisInt:
+			dots.visible = showDots
+			entry["dotsVis"] = dVisInt
 		if showDots:
 			var drift: float = smoothstep(split, split + 2.15, time)
 			var driftOffset: Vector3 = awayVec * (2.2 * drift) + Vector3.UP * ((2.05 + 1.45 * sin(PI * drift)) * drift) + deck.ALONG * (4.6 * drift)
 			dots.position = at + driftOffset
 			dots.scale = Vector3.ONE * maxf(0.02, 1.0 + 0.42 * sin(PI * drift) - 0.94 * drift)
-		else:
+		elif prevDVis != 0:
 			dots.position = at
 			dots.scale = Vector3.ONE
 
@@ -1086,6 +1314,9 @@ func buildEraArchitecture() -> void:
 				"colPairs": colPairs,
 				"antenna": antenna,
 				"pyramidion": pyramidion,
+				"riseState": -1,
+				"morphState": -1,
+				"antState": -1,
 			})
 			continue
 
@@ -1220,167 +1451,228 @@ func buildEraArchitecture() -> void:
 			"antenna": antennaNode,
 			"architrave": architrave,
 			"pediment": pediment,
+			"riseState": -1,
+			"morphState": -1,
+			"antState": -1,
 		})
 
 func updateEraArchitecture(time: float) -> void:
 	if eraBuildings.is_empty():
 		return
-	var inRange: bool = (time >= 48.0 and time <= 60.0) or (previous >= 48.0 and previous <= 60.0) or previous < -99.0
+	var tMin: float = minf(previous, time)
+	var tMax: float = maxf(previous, time)
+	var inRange: bool = previous < -99.0 or (tMax >= 48.0 and tMin <= 60.0)
 	if not inRange:
+		return
+	if previous > -99.0 and time == previous:
 		return
 	for b: Dictionary in eraBuildings:
 		var kind: String = str(b["kind"])
+		var isObelisk: bool = (kind == "obelisk")
 		var idx: int = int(b["index"])
 		var side: int = int(b["side"])
 		var shaft: Node3D = b["shaft"] as Node3D
 		var totalH: float = float(b["totalH"])
 		var riseWin: Vector2 = b["rise"] as Vector2
 		var morphWin: Vector2 = b["morph"] as Vector2
-		var waveRing: MeshInstance3D = b["waveRing"] as MeshInstance3D
 
 		var riseU: float = smoothstep(riseWin.x, riseWin.y, time)
-		var riseBounce: float = 1.0 + 0.045 * sin(PI * clampf((riseU - 0.65) / 0.35, 0.0, 1.0))
 		var mSpan: float = maxf(0.1, morphWin.y - morphWin.x)
 		var mU: float = clampf((time - morphWin.x) / mSpan, 0.0, 1.0)
-		var change: float = smoothstep(0.14, 0.78, mU)
+		var targetRiseState: int = 0 if riseU <= 0.0 else (2 if riseU >= 1.0 else 1)
+		var targetMorphState: int = 0 if mU <= 0.0 else (2 if mU >= 1.0 else 1)
+		var prevRiseState: int = int(b["riseState"])
+		var prevMorphState: int = int(b["morphState"])
+		var needMorph: bool = (targetMorphState == 1) or (prevMorphState != targetMorphState)
+		var needShaft: bool = (targetRiseState == 1) or (targetMorphState == 1) or (prevRiseState != targetRiseState) or (prevMorphState != targetMorphState)
+		var change: float = smoothstep(0.14, 0.78, mU) if (needShaft or needMorph) else 0.0
 
-		# Simultaneous golden time-rewind ring sweeping top-to-bottom across ALL buildings in unison on "B C"
-		var ringU: float = clampf(mU / 0.74, 0.0, 1.0)
-		var ringAlpha: float = sin(PI * ringU)
-		waveRing.visible = riseU > 0.85 and mU > 0.008 and mU < 0.74
-		if waveRing.visible:
-			waveRing.position.y = lerpf(totalH + 0.25, 0.14, smoothstep(0.0, 1.0, ringU))
-			var rPulse: float = 0.92 + 0.34 * ringAlpha
-			waveRing.scale = Vector3(rPulse, 0.65 + 1.45 * ringAlpha, rPulse)
-			waveRing.rotation.y = -ringU * TAU * 0.85
+		if needShaft:
+			var riseBounce: float = 1.0 + 0.045 * sin(PI * clampf((riseU - 0.65) / 0.35, 0.0, 1.0))
+			if isObelisk:
+				var heightFactor: float = lerpf(0.04, 1.0, riseU) * riseBounce * lerpf(1.0, 0.94, change)
+				var xzOb: float = lerpf(0.65, 1.0, riseU)
+				shaft.scale = Vector3(xzOb, heightFactor, xzOb)
+			else:
+				var compY: float = 0.80 if kind == "tower" else 0.88
+				var xzTw: float = lerpf(0.72, 1.0, riseU)
+				shaft.scale = Vector3(xzTw, lerpf(0.03, 1.0, riseU) * riseBounce * lerpf(1.0, compY, change), xzTw)
 
-		if kind == "obelisk":
-			var heightFactor: float = lerpf(0.04, 1.0, riseU) * riseBounce * lerpf(1.0, 0.94, change)
-			shaft.scale = Vector3(lerpf(0.65, 1.0, riseU), heightFactor, lerpf(0.65, 1.0, riseU))
-			var gPanels: Array = b["glassPanels"] as Array
-			var decks: Array = b["decks"] as Array
-			var tiers: Array = b["obeliskTiers"] as Array
-			var nF: int = gPanels.size()
-			for j: int in range(nF):
-				var topFirst: float = float(nF - 1 - j) / float(nF)
-				var peel: float = smoothstep(0.04 + topFirst * 0.24, 0.44 + topFirst * 0.24, mU)
-				var gNode: Node3D = gPanels[j] as Node3D
-				gNode.visible = peel < 0.99
-				if gNode.visible:
-					gNode.position.y = peel * 0.82
-					gNode.rotation.y = float(side) * peel * 0.55
-					var gs: float = maxf(0.001, 1.0 - peel)
-					gNode.scale = Vector3(gs, gs, gs)
-				var dNode: Node3D = decks[j] as Node3D
-				var deckRetract: float = smoothstep(0.08 + topFirst * 0.22, 0.46 + topFirst * 0.22, mU)
-				dNode.visible = deckRetract < 0.98
-				if dNode.visible:
-					dNode.rotation.y = -float(side) * deckRetract * 1.15
-					var ds: float = maxf(0.001, 1.0 - deckRetract)
-					dNode.scale = Vector3(ds, 1.0, ds)
-				var lockU: float = smoothstep(0.10 + float(j) * 0.08, 0.54 + float(j) * 0.07, mU)
-				var tNode: Node3D = tiers[j] as Node3D
-				tNode.visible = lockU > 0.01
-				if tNode.visible:
-					tNode.scale = Vector3(lerpf(0.76, 1.0, lockU), maxf(0.02, lockU), lerpf(0.76, 1.0, lockU))
-					tNode.rotation.y = (1.0 - lockU) * PI * 0.5 * float(side)
-			var flankNode: Node3D = (b["colPairs"] as Array)[0] as Node3D
-			var flankU: float = smoothstep(0.24, 0.72, mU)
-			flankNode.visible = flankU > 0.01
-			flankNode.scale = Vector3(1.0, maxf(0.02, flankU), 1.0)
-			var ant: Node3D = b["antenna"] as Node3D
-			var antOut: float = smoothstep(0.0, 0.28, mU)
-			ant.visible = antOut < 0.98 and riseU > 0.35
-			if ant.visible:
+		if needMorph:
+			var waveRing: MeshInstance3D = b["waveRing"] as MeshInstance3D
+			var ringU: float = clampf(mU / 0.74, 0.0, 1.0)
+			var ringAlpha: float = sin(PI * ringU)
+			var wantWave: bool = riseU > 0.85 and mU > 0.008 and mU < 0.74
+			if waveRing.visible != wantWave:
+				waveRing.visible = wantWave
+			if wantWave:
+				waveRing.position.y = lerpf(totalH + 0.25, 0.14, smoothstep(0.0, 1.0, ringU))
+				var rPulse: float = 0.92 + 0.34 * ringAlpha
+				waveRing.scale = Vector3(rPulse, 0.65 + 1.45 * ringAlpha, rPulse)
+				waveRing.rotation.y = -ringU * TAU * 0.85
+
+			if isObelisk:
+				var gPanels: Array = b["glassPanels"] as Array
+				var decks: Array = b["decks"] as Array
+				var tiers: Array = b["obeliskTiers"] as Array
+				var nF: int = gPanels.size()
+				for j: int in range(nF):
+					var topFirst: float = float(nF - 1 - j) / float(nF)
+					var peel: float = smoothstep(0.04 + topFirst * 0.24, 0.44 + topFirst * 0.24, mU)
+					var gNode: Node3D = gPanels[j] as Node3D
+					var gVis: bool = peel < 0.99
+					if gNode.visible != gVis:
+						gNode.visible = gVis
+					if gVis:
+						gNode.position.y = peel * 0.82
+						gNode.rotation.y = float(side) * peel * 0.55
+						var gs: float = maxf(0.001, 1.0 - peel)
+						gNode.scale = Vector3(gs, gs, gs)
+					var dNode: Node3D = decks[j] as Node3D
+					var deckRetract: float = smoothstep(0.08 + topFirst * 0.22, 0.46 + topFirst * 0.22, mU)
+					var dVis: bool = deckRetract < 0.98
+					if dNode.visible != dVis:
+						dNode.visible = dVis
+					if dVis:
+						dNode.rotation.y = -float(side) * deckRetract * 1.15
+						var ds: float = maxf(0.001, 1.0 - deckRetract)
+						dNode.scale = Vector3(ds, 1.0, ds)
+					var lockU: float = smoothstep(0.10 + float(j) * 0.08, 0.54 + float(j) * 0.07, mU)
+					var tNode: Node3D = tiers[j] as Node3D
+					var tVis: bool = lockU > 0.01
+					if tNode.visible != tVis:
+						tNode.visible = tVis
+					if tVis:
+						var tXZ: float = lerpf(0.76, 1.0, lockU)
+						tNode.scale = Vector3(tXZ, maxf(0.02, lockU), tXZ)
+						tNode.rotation.y = (1.0 - lockU) * PI * 0.5 * float(side)
+				var flankNode: Node3D = (b["colPairs"] as Array)[0] as Node3D
+				var flankU: float = smoothstep(0.24, 0.72, mU)
+				var flVis: bool = flankU > 0.01
+				if flankNode.visible != flVis:
+					flankNode.visible = flVis
+				flankNode.scale = Vector3(1.0, maxf(0.02, flankU), 1.0)
+				var pyr: Node3D = b["pyramidion"] as Node3D
+				var pyrU: float = smoothstep(0.36, 0.88, mU)
+				var pyrVis: bool = pyrU > 0.01
+				if pyr.visible != pyrVis:
+					pyr.visible = pyrVis
+				if pyrVis:
+					pyr.position.y = totalH + (1.0 - pyrU) * 1.15
+					pyr.rotation.y = (1.0 - pyrU) * PI * 0.75
+					pyr.scale = Vector3.ONE * lerpf(0.32, 1.0, pyrU)
+			else:
+				var spine: Node3D = b["spine"] as Node3D
+				var spXZ: float = lerpf(1.0, 0.36, change)
+				spine.scale = Vector3(spXZ, 1.0, spXZ)
+
+				var walls: Array = b["walls"] as Array
+				var bands: Array = b["bands"] as Array
+				var columns: Array = b["columns"] as Array
+				var nFloors: int = walls.size()
+				for j: int in range(nFloors):
+					var topOrder: float = float(nFloors - 1 - j) / float(nFloors)
+					var curtain: float = smoothstep(0.02 + topOrder * 0.24, 0.42 + topOrder * 0.24, mU)
+					var colGrow: float = smoothstep(0.16 + (1.0 - topOrder) * 0.14, 0.62 + (1.0 - topOrder) * 0.14, mU)
+					var wall: Node3D = walls[j] as Node3D
+					var wVis: bool = curtain < 0.99
+					if wall.visible != wVis:
+						wall.visible = wVis
+					if wVis:
+						var ws: float = maxf(0.001, 1.0 - curtain)
+						wall.scale = Vector3(ws, ws, ws)
+						wall.position.y = curtain * 0.84
+						wall.rotation.y = float(side) * curtain * 0.34 * (1.0 if j % 2 == 0 else -1.0)
+					var band: Node3D = bands[j] as Node3D
+					var bVis: bool = colGrow < 0.95
+					if band.visible != bVis:
+						band.visible = bVis
+					if bVis:
+						var bs: float = maxf(0.02, 1.0 - 0.96 * colGrow)
+						band.scale = Vector3(bs, 1.0, bs)
+					var col: Node3D = columns[j] as Node3D
+					var cVis: bool = colGrow > 0.015
+					if col.visible != cVis:
+						col.visible = cVis
+					if cVis:
+						col.scale = Vector3(1.0, maxf(0.03, colGrow), 1.0)
+						col.rotation.y = (1.0 - colGrow) * 0.38 * float(side)
+
+				# Flying Returning Stone Drums arcing inward from the building's OUTER side (zero intrusion into road lane!)
+				var rubbleList: Array = b["rubble"] as Array
+				for rIdx: int in range(rubbleList.size()):
+					var rd: Dictionary = rubbleList[rIdx] as Dictionary
+					var sNode: Node3D = rd["node"] as Node3D
+					var targetPos: Vector3 = rd["target"] as Vector3
+					var flyU: float = smoothstep(0.12 + 0.07 * float(rIdx), 0.74 + 0.06 * float(rIdx), mU)
+					var sVis: bool = flyU > 0.01
+					if sNode.visible != sVis:
+						sNode.visible = sVis
+					if sVis:
+						var rem: float = 1.0 - flyU
+						var arcLift: float = sin(PI * flyU) * 0.88
+						var startOff: Vector3 = Vector3(float(side) * (1.28 + 0.32 * float(rIdx)), -1.45 - 0.65 * float(rIdx), -1.05)
+						sNode.position = targetPos + startOff * rem + Vector3.UP * arcLift
+						sNode.rotation = Vector3(rem * 1.35, 0.0, float(side) * rem * (2.55 + 0.95 * float(rIdx)))
+
+				var roofDeck: Node3D = b["roofDeck"] as Node3D
+				var roofOut: float = smoothstep(0.04, 0.38, mU)
+				var rdVis: bool = roofOut < 0.98
+				if roofDeck.visible != rdVis:
+					roofDeck.visible = rdVis
+				if rdVis:
+					var rds: float = maxf(0.02, 1.0 - roofOut)
+					roofDeck.scale = Vector3(rds, rds, rds)
+
+				var architrave: Node3D = b["architrave"] as Node3D
+				var archU: float = smoothstep(0.42, 0.78, mU)
+				var arVis: bool = archU > 0.02
+				if architrave.visible != arVis:
+					architrave.visible = arVis
+				if arVis:
+					var asXZ: float = lerpf(0.84, 1.04, archU)
+					architrave.scale = Vector3(asXZ, lerpf(0.15, 1.0, archU), asXZ)
+
+				var pediment: Node3D = b["pediment"] as Node3D
+				var pedU: float = smoothstep(0.54, 0.98, mU)
+				var pVis: bool = pedU > 0.01
+				if pediment.visible != pVis:
+					pediment.visible = pVis
+				if pVis:
+					var pedBounce: float = 1.0 + 0.075 * sin(PI * clampf((pedU - 0.68) / 0.32, 0.0, 1.0))
+					var pXZ: float = lerpf(0.86, 1.0, pedU)
+					pediment.scale = Vector3(pXZ, maxf(0.001, pedU * pedBounce), pXZ)
+
+		# Rotating AD rooftop antenna (only live-rotating part while AD building stands)
+		var ant: Node3D = b["antenna"] as Node3D
+		var antOut: float = 0.0 if targetMorphState == 0 else (1.0 if targetMorphState == 2 else smoothstep(0.0, 0.28 if isObelisk else 0.30, mU))
+		var antVis: bool = antOut < 0.98 and riseU > (0.35 if isObelisk else 0.30)
+		var prevAntState: int = int(b["antState"])
+		if not antVis:
+			if prevAntState != 0:
+				ant.visible = false
+				b["antState"] = 0
+		elif targetMorphState == 0:
+			if prevAntState != 2:
+				ant.visible = true
+				ant.position.y = totalH if isObelisk else totalH + 0.16
+				ant.scale = Vector3.ONE
+				b["antState"] = 2
+			ant.rotation.y = (time * 2.6 + float(idx)) if isObelisk else (time * (2.2 + 0.35 * float(idx)))
+		else:
+			if prevAntState != 1:
+				ant.visible = true
+				b["antState"] = 1
+			if isObelisk:
 				ant.position.y = totalH - antOut * 0.55
 				ant.rotation.y = time * 2.6 + float(idx) - antOut * 3.8
-				ant.scale = Vector3.ONE * maxf(0.01, 1.0 - antOut)
-			var pyr: Node3D = b["pyramidion"] as Node3D
-			var pyrU: float = smoothstep(0.36, 0.88, mU)
-			pyr.visible = pyrU > 0.01
-			if pyr.visible:
-				pyr.position.y = totalH + (1.0 - pyrU) * 1.15
-				pyr.rotation.y = (1.0 - pyrU) * PI * 0.75
-				pyr.scale = Vector3.ONE * lerpf(0.32, 1.0, pyrU)
-			continue
+			else:
+				ant.position.y = totalH + 0.16 - antOut * 0.52
+				ant.rotation.y = time * (2.2 + 0.35 * float(idx)) - antOut * 3.9
+			ant.scale = Vector3.ONE * maxf(0.01, 1.0 - antOut)
 
-		# Archetype A ("tower") & Archetype C ("portico")
-		var compY: float = 0.80 if kind == "tower" else 0.88
-		shaft.scale = Vector3(lerpf(0.72, 1.0, riseU), lerpf(0.03, 1.0, riseU) * riseBounce * lerpf(1.0, compY, change), lerpf(0.72, 1.0, riseU))
-
-		var spine: Node3D = b["spine"] as Node3D
-		spine.scale = Vector3(lerpf(1.0, 0.36, change), 1.0, lerpf(1.0, 0.36, change))
-
-		var walls: Array = b["walls"] as Array
-		var bands: Array = b["bands"] as Array
-		var columns: Array = b["columns"] as Array
-		var nFloors: int = walls.size()
-		for j: int in range(nFloors):
-			var topOrder: float = float(nFloors - 1 - j) / float(nFloors)
-			var curtain: float = smoothstep(0.02 + topOrder * 0.24, 0.42 + topOrder * 0.24, mU)
-			var colGrow: float = smoothstep(0.16 + (1.0 - topOrder) * 0.14, 0.62 + (1.0 - topOrder) * 0.14, mU)
-			var wall: Node3D = walls[j] as Node3D
-			wall.visible = curtain < 0.99
-			if wall.visible:
-				var ws: float = maxf(0.001, 1.0 - curtain)
-				wall.scale = Vector3(ws, ws, ws)
-				wall.position.y = curtain * 0.84
-				wall.rotation.y = float(side) * curtain * 0.34 * (1.0 if j % 2 == 0 else -1.0)
-			var band: Node3D = bands[j] as Node3D
-			band.visible = colGrow < 0.95
-			if band.visible:
-				var bs: float = maxf(0.02, 1.0 - 0.96 * colGrow)
-				band.scale = Vector3(bs, 1.0, bs)
-			var col: Node3D = columns[j] as Node3D
-			col.visible = colGrow > 0.015
-			if col.visible:
-				col.scale = Vector3(1.0, maxf(0.03, colGrow), 1.0)
-				col.rotation.y = (1.0 - colGrow) * 0.38 * float(side)
-
-		# Flying Returning Stone Drums arcing inward from the building's OUTER side (zero intrusion into road lane!)
-		var rubbleList: Array = b["rubble"] as Array
-		for rIdx: int in range(rubbleList.size()):
-			var rd: Dictionary = rubbleList[rIdx] as Dictionary
-			var sNode: Node3D = rd["node"] as Node3D
-			var targetPos: Vector3 = rd["target"] as Vector3
-			var flyU: float = smoothstep(0.12 + 0.07 * float(rIdx), 0.74 + 0.06 * float(rIdx), mU)
-			sNode.visible = flyU > 0.01
-			if sNode.visible:
-				var rem: float = 1.0 - flyU
-				var arcLift: float = sin(PI * flyU) * 0.88
-				var startOff: Vector3 = Vector3(float(side) * (1.28 + 0.32 * float(rIdx)), -1.45 - 0.65 * float(rIdx), -1.05)
-				sNode.position = targetPos + startOff * rem + Vector3.UP * arcLift
-				sNode.rotation = Vector3(rem * 1.35, 0.0, float(side) * rem * (2.55 + 0.95 * float(rIdx)))
-
-		# AD Modern Rooftop & Rotating Antenna retracting cleanly as BC Architrave & Greek Pediment bloom
-		var roofDeck: Node3D = b["roofDeck"] as Node3D
-		var roofOut: float = smoothstep(0.04, 0.38, mU)
-		roofDeck.visible = roofOut < 0.98
-		if roofDeck.visible:
-			var rds: float = maxf(0.02, 1.0 - roofOut)
-			roofDeck.scale = Vector3(rds, rds, rds)
-
-		var antenna: Node3D = b["antenna"] as Node3D
-		var antOut: float = smoothstep(0.0, 0.30, mU)
-		antenna.visible = antOut < 0.98 and riseU > 0.30
-		if antenna.visible:
-			antenna.position.y = totalH + 0.16 - antOut * 0.52
-			antenna.rotation.y = time * (2.2 + 0.35 * float(idx)) - antOut * 3.9
-			antenna.scale = Vector3.ONE * maxf(0.01, 1.0 - antOut)
-
-		var architrave: Node3D = b["architrave"] as Node3D
-		var archU: float = smoothstep(0.42, 0.78, mU)
-		architrave.visible = archU > 0.02
-		if architrave.visible:
-			var asXZ: float = lerpf(0.84, 1.04, archU)
-			architrave.scale = Vector3(asXZ, lerpf(0.15, 1.0, archU), asXZ)
-
-		var pediment: Node3D = b["pediment"] as Node3D
-		var pedU: float = smoothstep(0.54, 0.98, mU)
-		pediment.visible = pedU > 0.01
-		if pediment.visible:
-			var pedBounce: float = 1.0 + 0.075 * sin(PI * clampf((pedU - 0.68) / 0.32, 0.0, 1.0))
-			pediment.scale = Vector3(lerpf(0.86, 1.0, pedU), maxf(0.001, pedU * pedBounce), lerpf(0.86, 1.0, pedU))
+		b["riseState"] = targetRiseState
+		b["morphState"] = targetMorphState
 
 func resonance(level: Node3D) -> void:
 	keyHeight = middle(61.0).y
@@ -1400,6 +1692,9 @@ func resonance(level: Node3D) -> void:
 		block(Vector3(0.14 * side, 0.24, 0), Vector3(0.13, 0.06, 3.6), AQUA)
 		notes.append(t)
 		keys.append(finish("Ivory", p))
+	_keyAtRest = PackedByteArray()
+	_keyAtRest.resize(keys.size())
+	_keyAtRest.fill(0)
 	for side: int in [-1, 1]:
 		for i: int in range(2):
 			var p: Vector3 = edge(65.68, side, 1.2)
@@ -1407,14 +1702,18 @@ func resonance(level: Node3D) -> void:
 			ring(p - Vector3.UP * 0.2, r, 0.08, GOLD if i == 0 else AQUA)
 		finish("Waves")
 	var p: Vector3 = middle(69.47)
+	_enterBaseY = p.y
+	_enterState = -1
 	enter = MeshInstance3D.new()
 	enter.name = "Return"
 	enter.position = p + Vector3.UP * 0.008
+	enter.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	enter.visible = false
 	add_child(enter)
 	keyCap = MeshInstance3D.new()
 	keyCap.name = "EnterStem"
 	keyCap.position = p - Vector3.UP * 0.04
+	keyCap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	keyCap.visible = false
 	add_child(keyCap)
 	for side: int in [-1,1]:
@@ -1820,12 +2119,47 @@ void fragment() {
 func updateFmPillars(time: float) -> void:
 	if not is_instance_valid(fmPillarMaterial):
 		return
+	if time < 88.0:
+		if _fmPillarState == 0:
+			return
+		_fmPillarState = 0
+		if _fmPinkMix != 0.0:
+			_fmPinkMix = 0.0
+			fmPillarMaterial.set_shader_parameter("pinkMix", 0.0)
+		if _fmBlueMix != 0.0:
+			_fmBlueMix = 0.0
+			fmPillarMaterial.set_shader_parameter("blueMix", 0.0)
+		if _fmSwapFlash != 0.0:
+			_fmSwapFlash = 0.0
+			fmPillarMaterial.set_shader_parameter("swapFlash", 0.0)
+		return
+	if time > 94.0:
+		if _fmPillarState == 2:
+			return
+		_fmPillarState = 2
+		if _fmPinkMix != 1.0:
+			_fmPinkMix = 1.0
+			fmPillarMaterial.set_shader_parameter("pinkMix", 1.0)
+		if _fmBlueMix != 1.0:
+			_fmBlueMix = 1.0
+			fmPillarMaterial.set_shader_parameter("blueMix", 1.0)
+		if _fmSwapFlash != 0.0:
+			_fmSwapFlash = 0.0
+			fmPillarMaterial.set_shader_parameter("swapFlash", 0.0)
+		return
+	_fmPillarState = 1
 	var pinkMix: float = smoothstep(90.38, 90.48, time)
 	var blueMix: float = smoothstep(91.36, 91.46, time)
 	var swapFlash: float = exp(-pow((time - 90.42) / 0.12, 2.0)) + exp(-pow((time - 91.40) / 0.12, 2.0))
-	fmPillarMaterial.set_shader_parameter("pinkMix", pinkMix)
-	fmPillarMaterial.set_shader_parameter("blueMix", blueMix)
-	fmPillarMaterial.set_shader_parameter("swapFlash", swapFlash)
+	if pinkMix != _fmPinkMix:
+		_fmPinkMix = pinkMix
+		fmPillarMaterial.set_shader_parameter("pinkMix", pinkMix)
+	if blueMix != _fmBlueMix:
+		_fmBlueMix = blueMix
+		fmPillarMaterial.set_shader_parameter("blueMix", blueMix)
+	if swapFlash != _fmSwapFlash:
+		_fmSwapFlash = swapFlash
+		fmPillarMaterial.set_shader_parameter("swapFlash", swapFlash)
 
 func mirrors() -> void:
 	# Clean minimalist cylindrical pillar colonnade for "Switch my gender from F to M" (88.8..91.60s approach):
@@ -1833,6 +2167,10 @@ func mirrors() -> void:
 	# All approach pillars shift in unison:
 	#   t < 90.38s -> Neutral Gray | 90.40s ("to F") -> Vivid Pink | 91.38s ("to M") -> Vivid Blue (zero lag).
 	fmPillarMaterial = createFmPillarMaterial()
+	_fmPillarState = 0
+	_fmPinkMix = 0.0
+	_fmBlueMix = 0.0
+	_fmSwapFlash = 0.0
 	var pillarRadius: float = 0.66
 	var pillarHeight: float = 0.80
 	var colShadow: Color = Color(1.0, 1.0, 1.0, 0.0)
@@ -1999,63 +2337,151 @@ func companion(level: Node3D) -> void:
 		trail.append(p)
 
 func updateWorld(time: float) -> void:
-	visible = time < 112.0
-	if not visible:
+	var wantVisible: bool = time < 112.0
+	if visible != wantVisible:
+		visible = wantVisible
+	if not wantVisible:
 		return
-	for i: int in range(windows.size()):
-		var window: Vector2 = windows[i]
-		if previous > -99.0 and ((previous<=window.x and time<=window.x) or (previous>=window.y and time>=window.y)):
-			continue
-		clips[i].call(smoothstep(window.x,window.y,time))
 	var prevTime: float = previous
+	if prevTime <= -99.0:
+		for i: int in range(clips.size()):
+			clips[i].call(smoothstep(_clipStarts[i], _clipEnds[i], time))
+	elif time != prevTime:
+		var tMinC: float = minf(prevTime, time)
+		var tMaxC: float = maxf(prevTime, time)
+		var b0: int = clampi(floori(tMinC / CLIP_BUCKET_SEC), 0, CLIP_BUCKET_COUNT - 1)
+		var b1: int = clampi(floori(tMaxC / CLIP_BUCKET_SEC), 0, CLIP_BUCKET_COUNT - 1)
+		if b0 == b1:
+			var bucket: PackedInt32Array = _clipBuckets[b0]
+			for idx: int in bucket:
+				var a: float = _clipStarts[idx]
+				var b: float = _clipEnds[idx]
+				if tMaxC <= a or tMinC >= b:
+					continue
+				clips[idx].call(smoothstep(a, b, time))
+		elif b1 - b0 <= 4:
+			_clipVisitId += 1
+			for bk: int in range(b0, b1 + 1):
+				var bucket: PackedInt32Array = _clipBuckets[bk]
+				for idx: int in bucket:
+					if _clipVisitStamp[idx] == _clipVisitId:
+						continue
+					_clipVisitStamp[idx] = _clipVisitId
+					var a: float = _clipStarts[idx]
+					var b: float = _clipEnds[idx]
+					if tMaxC <= a or tMinC >= b:
+						continue
+					clips[idx].call(smoothstep(a, b, time))
+		else:
+			for i: int in range(clips.size()):
+				var a: float = _clipStarts[i]
+				var b: float = _clipEnds[i]
+				if tMaxC <= a or tMinC >= b:
+					continue
+				clips[i].call(smoothstep(a, b, time))
 	updateStormCubes(time)
 	updatePieceOverlayTiles(time)
 	updateEraArchitecture(time)
 	updateCloudVeilSlabs(time)
 	updateSimBuildings(time)
 	previous = time
-	if time <= 4.5 or prevTime <= 4.5 or prevTime < -99.0:
+	if prevTime < -99.0 or minf(prevTime, time) <= 4.5:
 		var press: float = deck.turnAt(0)
-		var current: float = time-press if press>=0.0 else -1.0
-		power.scale = Vector3.ONE*lerpf(0.51,1.0,smoothstep(-0.08,0.14,current))
-		for i: int in range(springs.size()):
-			var side: float = 1.0 if i==1 else -1.0
-			springs[i].position.x=startBranch.x+side*0.71*(1.0-smoothstep(0.0,0.111,current))
-		for i: int in range(ripples.size()):
-			ripples[i].visible = current>=0.09+(i%4)*0.067
-	if (time >= 56.5 and time <= 71.0) or (prevTime >= 56.5 and prevTime <= 71.0) or prevTime < -99.0:
+		var current: float = time - press if press >= 0.0 else -1.0
+		if current <= -0.08:
+			if _powerState != 0:
+				_powerState = 0
+				power.scale = Vector3.ONE * 0.51
+				for i: int in range(springs.size()):
+					var side: float = 1.0 if i == 1 else -1.0
+					springs[i].position.x = startBranch.x + side * 0.71
+				for i: int in range(ripples.size()):
+					if ripples[i].visible:
+						ripples[i].visible = false
+		elif current >= 0.30:
+			if _powerState != 2:
+				_powerState = 2
+				power.scale = Vector3.ONE
+				for i: int in range(springs.size()):
+					springs[i].position.x = startBranch.x
+				for i: int in range(ripples.size()):
+					if not ripples[i].visible:
+						ripples[i].visible = true
+		else:
+			_powerState = 1
+			power.scale = Vector3.ONE * lerpf(0.51, 1.0, smoothstep(-0.08, 0.14, current))
+			var springInv: float = 1.0 - smoothstep(0.0, 0.111, current)
+			for i: int in range(springs.size()):
+				var side: float = 1.0 if i == 1 else -1.0
+				springs[i].position.x = startBranch.x + side * 0.71 * springInv
+			for i: int in range(ripples.size()):
+				var rVis: bool = current >= 0.09 + (i % 4) * 0.067
+				if ripples[i].visible != rVis:
+					ripples[i].visible = rVis
+	var tMinW: float = minf(prevTime, time)
+	var tMaxW: float = maxf(prevTime, time)
+	if prevTime < -99.0 or (tMaxW >= 56.5 and tMinW <= 71.0):
 		for i: int in range(keys.size()):
 			var hit: float = deck.hitAt(notes[i])
-			var age: float = time-hit if hit>=0.0 else -1.0
-			keys[i].position.y = keyHeight+0.28*(1.0-smoothstep(-0.005,0.055,age)+smoothstep(0.069,0.23,age))
-	if is_instance_valid(keyCap) and is_instance_valid(enter) and ((time >= 67.2 and time <= 71.0) or (prevTime >= 67.2 and prevTime <= 71.0) or prevTime < -99.0):
-		var pressure: float = smoothstep(69.37,69.48,time)*(1.0-smoothstep(69.56,69.84,time))
-		keyCap.position.y = middle(69.47).y-0.073+0.114*(smoothstep(67.78,68.33,time)-pressure)
-		enter.position.y = middle(69.47).y+0.008-0.002*pressure
-		enter.scale = Vector3(1.0-0.12*pressure,0.03,1.0-0.12*pressure)
-	if is_instance_valid(sundialClock) and ((time >= 84.0 and time <= 104.0) or (prevTime >= 84.0 and prevTime <= 104.0) or prevTime < -99.0):
+			var age: float = time - hit if hit >= 0.0 else -1.0
+			if age <= -0.005 or age >= 0.23:
+				if _keyAtRest[i] == 1:
+					continue
+				keys[i].position.y = keyHeight + 0.28
+				_keyAtRest[i] = 1
+			else:
+				_keyAtRest[i] = 0
+				keys[i].position.y = keyHeight + 0.28 * (1.0 - smoothstep(-0.005, 0.055, age) + smoothstep(0.069, 0.23, age))
+	if is_instance_valid(keyCap) and is_instance_valid(enter) and (prevTime < -99.0 or (tMaxW >= 67.2 and tMinW <= 71.0)):
+		if time <= 67.78:
+			if _enterState != 0:
+				_enterState = 0
+				keyCap.position.y = _enterBaseY - 0.073
+				enter.position.y = _enterBaseY + 0.008
+				enter.scale = Vector3(1.0, 0.03, 1.0)
+		elif time >= 69.84:
+			if _enterState != 2:
+				_enterState = 2
+				keyCap.position.y = _enterBaseY - 0.073 + 0.114
+				enter.position.y = _enterBaseY + 0.008
+				enter.scale = Vector3(1.0, 0.03, 1.0)
+		else:
+			_enterState = 1
+			var pressure: float = smoothstep(69.37, 69.48, time) * (1.0 - smoothstep(69.56, 69.84, time))
+			keyCap.position.y = _enterBaseY - 0.073 + 0.114 * (smoothstep(67.78, 68.33, time) - pressure)
+			enter.position.y = _enterBaseY + 0.008 - 0.002 * pressure
+			enter.scale = Vector3(1.0 - 0.12 * pressure, 0.03, 1.0 - 0.12 * pressure)
+	if is_instance_valid(sundialClock) and (prevTime < -99.0 or (tMaxW >= 84.0 and tMinW <= 104.0)):
 		sundialClock.updateWorld(time)
 	updateFmPillars(time)
 	if not is_instance_valid(star):
 		return
-	star.visible = (time>55.20 and time<73.48) or (time>85.61 and time<101.38)
-	if star.visible:
-		var fade: float = smoothstep(55.20,55.93,time)*(1.0-smoothstep(72.90,73.45,time)) if time<75.0 else smoothstep(85.61,86.25,time)*(1.0-smoothstep(100.90,101.38,time))
-		mirrorLight.albedo_color.a = 1.0-0.48*smoothstep(88.76,89.12,time)*(1.0-smoothstep(91.61,92.36,time))
-		var actual: Vector3 = VIEW.transposed()*Vector3(deck.level.player.global_position)
-		var alignment: float = smoothstep(57.33,57.90,time)*(1.0-smoothstep(72.95,73.40,time))
-		var anchor: Vector3 = VIEW.transposed()*Vector3(deck.level.routePosition(time))
+	var wantStarVis: bool = (time > 55.20 and time < 73.48) or (time > 85.61 and time < 101.38)
+	if star.visible != wantStarVis:
+		star.visible = wantStarVis
+	if wantStarVis:
+		var fade: float = smoothstep(55.20, 55.93, time) * (1.0 - smoothstep(72.90, 73.45, time)) if time < 75.0 else smoothstep(85.61, 86.25, time) * (1.0 - smoothstep(100.90, 101.38, time))
+		var targetAlpha: float = 1.0 - 0.48 * smoothstep(88.76, 89.12, time) * (1.0 - smoothstep(91.61, 92.36, time))
+		if targetAlpha != _starAlpha:
+			_starAlpha = targetAlpha
+			mirrorLight.albedo_color.a = targetAlpha
+		var actual: Vector3 = VIEW.transposed() * Vector3(deck.level.player.global_position)
+		var alignment: float = smoothstep(57.33, 57.90, time) * (1.0 - smoothstep(72.95, 73.40, time))
+		var anchor: Vector3 = VIEW.transposed() * Vector3(deck.level.routePosition(time))
 		if time >= 57.35 and time <= 58.65:
 			anchor.y = Vector3(deck.level.demoPlayerStateAt(time)["pos"]).y
-		var correction: Vector3 = (actual-anchor).limit_length(2.25) if deck.level.running else Vector3.ZERO
-		correction.x *= 1.0-1.77*smoothstep(58.65,60.6,time)
-		for i: int in range(star.multimesh.instance_count):
-			var index: float = (time-54.0)*40.0-i
+		var correction: Vector3 = (actual - anchor).limit_length(2.25) if deck.level.running else Vector3.ZERO
+		correction.x *= 1.0 - 1.77 * smoothstep(58.65, 60.6, time)
+		var corrAligned: Vector3 = correction * alignment
+		var mm: MultiMesh = star.multimesh
+		var mmCount: int = mm.instance_count
+		var baseIdx: float = (time - 54.0) * 40.0
+		for i: int in range(mmCount):
+			var index: float = baseIdx - i
 			var k: int = floori(index)
-			var p: Vector3 = trail[k].lerp(trail[k+1],index-k)
-			p += correction*alignment
-			var size: float = (0.39 if i==0 else 0.22-i*0.009)*fade
-			star.multimesh.set_instance_transform(i,Transform3D(Basis(Vector3.UP,PI*0.25).scaled(Vector3.ONE*size),p))
+			var p: Vector3 = trail[k].lerp(trail[k + 1], index - k) + corrAligned
+			var size: float = (0.39 if i == 0 else 0.22 - i * 0.009) * fade
+			mm.set_instance_transform(i, Transform3D(STAR_BASIS.scaled(Vector3.ONE * size), p))
 
 func buildPieceOverlayTiles() -> void:
 	pieceTiles.clear()
@@ -2123,6 +2549,7 @@ func buildPieceOverlayTiles() -> void:
 		var tileNode: MeshInstance3D = finish("PieceOverlay_%02d" % idx, restPos)
 		var tLock: float = t - 0.85
 		var dropStart: float = tLock - 0.34
+		_pieceMaxLockTime = maxf(_pieceMaxLockTime, tLock)
 		pieceTiles.append({
 			"node": tileNode,
 			"rest": restPos,
@@ -2130,51 +2557,86 @@ func buildPieceOverlayTiles() -> void:
 			"index": idx,
 			"dropStart": dropStart,
 			"lockTime": tLock,
+			"dur": maxf(0.05, tLock - dropStart),
+			"rotZ": float(side) * deg_to_rad(12.0),
+			"rotX": (1.0 if idx % 2 == 0 else -1.0) * deg_to_rad(7.5),
+			"state": -1,
 		})
 	pieceSockets = craft.attachMacroBuf(self, "PieceSockets", socketBuf, lit, 84.0)
+	_pieceTilesState = -1
 
 func updatePieceOverlayTiles(time: float) -> void:
 	if pieceTiles.is_empty():
 		return
-	var inRange: bool = (time >= -0.1 and time <= 12.0) or (previous >= -0.1 and previous <= 12.0) or previous < -99.0
+	var tMin: float = minf(previous, time)
+	var tMax: float = maxf(previous, time)
+	var inRange: bool = previous < -99.0 or (tMax >= -0.1 and tMin <= 12.0)
 	if not inRange:
 		return
+	if previous > -99.0 and time == previous:
+		return
 	var visNow: bool = time <= 11.4
-	if is_instance_valid(pieceSockets):
+	if not visNow and _pieceTilesState == 0:
+		return
+	if visNow and time >= _pieceMaxLockTime and _pieceTilesState == 2:
+		return
+	if is_instance_valid(pieceSockets) and pieceSockets.visible != visNow:
 		pieceSockets.visible = visNow
 	for entry: Dictionary in pieceTiles:
 		var node: MeshInstance3D = entry["node"] as MeshInstance3D
-		node.visible = visNow
+		var prevState: int = int(entry["state"])
 		if not visNow:
+			if prevState != 0:
+				node.visible = false
+				entry["state"] = 0
 			continue
-		var rest: Vector3 = entry["rest"] as Vector3
-		var side: int = int(entry["side"])
-		var idx: int = int(entry["index"])
-		var dropStart: float = float(entry["dropStart"])
 		var lockTime: float = float(entry["lockTime"])
-		var dur: float = maxf(0.05, lockTime - dropStart)
+		if time >= lockTime:
+			if prevState != 2:
+				if prevState <= 0:
+					node.visible = true
+				node.position = entry["rest"] as Vector3
+				node.rotation = Vector3.ZERO
+				entry["state"] = 2
+			continue
+		if prevState <= 0:
+			node.visible = true
+		var rest: Vector3 = entry["rest"] as Vector3
+		var dropStart: float = float(entry["dropStart"])
+		var baseRotZ: float = float(entry["rotZ"])
+		var baseRotX: float = float(entry["rotX"])
+		if time <= dropStart:
+			var idx: int = int(entry["index"])
+			var yOff: float = 1.45 + 0.045 * sin(time * 3.1 + float(idx) * 0.85)
+			if prevState != 1:
+				node.rotation = Vector3(baseRotX, 0.0, baseRotZ)
+				node.position = rest + Vector3.UP * yOff
+				entry["state"] = 1
+			else:
+				node.position.y = rest.y + yOff
+			continue
+		var dur: float = float(entry["dur"])
 		var u: float = clampf((time - dropStart) / dur, 0.0, 1.0)
-		var yOff: float = 0.0
+		var yOffA: float = 0.0
 		var rotZ: float = 0.0
 		var rotX: float = 0.0
-		if u <= 0.0:
-			yOff = 1.45 + 0.045 * sin(time * 3.1 + float(idx) * 0.85)
-			rotZ = float(side) * deg_to_rad(12.0)
-			rotX = (1.0 if idx % 2 == 0 else -1.0) * deg_to_rad(7.5)
-		elif u < 0.62:
+		if u < 0.62:
 			var f: float = u / 0.62
 			var dropEase: float = f * f
-			yOff = 1.45 * (1.0 - dropEase)
-			rotZ = float(side) * deg_to_rad(12.0) * (1.0 - dropEase)
-			rotX = (1.0 if idx % 2 == 0 else -1.0) * deg_to_rad(7.5) * (1.0 - dropEase)
+			yOffA = 1.45 * (1.0 - dropEase)
+			rotZ = baseRotZ * (1.0 - dropEase)
+			rotX = baseRotX * (1.0 - dropEase)
 		elif u < 1.0:
 			var b: float = (u - 0.62) / 0.38
-			yOff = 0.06 * sin(b * PI) * (1.0 - 0.55 * b)
-		node.position = rest + Vector3.UP * yOff
+			yOffA = 0.06 * sin(b * PI) * (1.0 - 0.55 * b)
+		node.position = rest + Vector3.UP * yOffA
 		node.rotation = Vector3(rotX, 0.0, rotZ)
+		entry["state"] = 3
+	_pieceTilesState = 0 if not visNow else (2 if time >= _pieceMaxLockTime else 1)
 
 func buildCloudVeilSlabs() -> void:
 	cloudVeils.clear()
+	_cloudVeilsHidden = false
 	# 6 pairs of soft translucent ivory cloud-veil slabs parting smoothly (+/-5.5m) ahead of player on 85.3..87.4s.
 	var times: PackedFloat32Array = PackedFloat32Array([85.45, 85.80, 86.15, 86.50, 86.85, 87.20])
 	for idx: int in range(times.size()):
@@ -2192,25 +2654,42 @@ func buildCloudVeilSlabs() -> void:
 				"side": side,
 				"t": t,
 				"index": idx,
+				"vis": -1,
+				"scaleOne": false,
 			})
 
 func updateCloudVeilSlabs(time: float) -> void:
 	if cloudVeils.is_empty():
 		return
-	var inRange: bool = (time >= 82.6 and time <= 89.5) or (previous >= 82.6 and previous <= 89.5) or previous < -99.0
+	var tMin: float = minf(previous, time)
+	var tMax: float = maxf(previous, time)
+	var inRange: bool = previous < -99.0 or (tMax >= 82.6 and tMin <= 89.5)
 	if not inRange:
 		return
+	if previous > -99.0 and time == previous:
+		return
 	var winVis: bool = time >= 82.8 and time <= 89.2
+	if not winVis:
+		if _cloudVeilsHidden:
+			return
+		for entry: Dictionary in cloudVeils:
+			if int(entry["vis"]) != 0:
+				(entry["node"] as MeshInstance3D).visible = false
+				entry["vis"] = 0
+		_cloudVeilsHidden = true
+		return
+	_cloudVeilsHidden = false
 	for entry: Dictionary in cloudVeils:
 		var node: MeshInstance3D = entry["node"] as MeshInstance3D
-		if not winVis:
-			node.visible = false
-			continue
 		var t: float = float(entry["t"])
 		var dt: float = t - time
 		var fadeOut: float = smoothstep(-1.15, -0.35, dt)
-		node.visible = fadeOut > 0.01
-		if not node.visible:
+		var wantVis: bool = fadeOut > 0.01
+		var visInt: int = 1 if wantVis else 0
+		if int(entry["vis"]) != visInt:
+			node.visible = wantVis
+			entry["vis"] = visInt
+		if not wantVis:
 			continue
 		var basePos: Vector3 = entry["base"] as Vector3
 		var side: int = int(entry["side"])
@@ -2218,32 +2697,122 @@ func updateCloudVeilSlabs(time: float) -> void:
 		var part: float = 1.0 - smoothstep(0.55, 1.85, dt)
 		var bob: float = 0.065 * sin(time * 2.2 + float(idx) * 0.9 + float(side) * 0.5) * (1.0 - 0.5 * part)
 		node.position = basePos + Vector3(float(side) * 5.5 * part, 0.48 * part + bob, 0.0)
-		node.scale = Vector3(1.0, maxf(0.05, fadeOut * (1.0 - 0.25 * part)), maxf(0.05, fadeOut))
+		if part <= 0.0 and fadeOut >= 1.0:
+			if not bool(entry["scaleOne"]):
+				node.scale = Vector3.ONE
+				entry["scaleOne"] = true
+		else:
+			entry["scaleOne"] = false
+			node.scale = Vector3(1.0, maxf(0.05, fadeOut * (1.0 - 0.25 * part)), maxf(0.05, fadeOut))
 
 func updateSimBuildings(time: float) -> void:
 	if simBuildings.is_empty():
 		return
-	var inRange: bool = (time >= 8.0 and time <= 28.0) or (previous >= 8.0 and previous <= 28.0) or previous < -99.0
+	var tMin: float = minf(previous, time)
+	var tMax: float = maxf(previous, time)
+	var inRange: bool = previous < -99.0 or (tMax >= 8.0 and tMin <= 28.0)
 	if not inRange:
 		return
+	if previous > -99.0 and time == previous:
+		return
 	for entry: Dictionary in simBuildings:
+		var riseStart: float = float(entry["riseStart"])
+		var fillEnd: float = float(entry["fillEnd"])
+		var split: float = float(entry["split"])
+		var prevState: int = int(entry["state"])
+
+		# State 0: pre-rise
+		if time <= riseStart:
+			if prevState == 0:
+				continue
+			var frame0: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building0: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights0: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots0: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var at0: Vector3 = entry["at"] as Vector3
+			frame0.scale.y = 0.012
+			building0.scale.y = 0.035
+			lights0.scale.y = 0.035
+			lights0.visible = false
+			dots0.visible = false
+			dots0.position = at0
+			dots0.scale = Vector3.ONE
+			entry["state"] = 0
+			continue
+
+		# State 2: fully standing (12.3s .. 23.68s)
+		if time >= fillEnd and time <= split - 0.09:
+			if prevState == 2:
+				continue
+			var frame2: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building2: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights2: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots2: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var at2: Vector3 = entry["at"] as Vector3
+			frame2.scale.y = 1.012
+			building2.scale.y = 1.035
+			lights2.scale.y = 1.035
+			lights2.visible = true
+			dots2.visible = false
+			dots2.position = at2
+			dots2.scale = Vector3.ONE
+			entry["state"] = 2
+			continue
+
+		# State 4: fully dissolved after split + 2.21
+		if time >= split + 2.21:
+			if prevState == 4:
+				continue
+			var frame4: MeshInstance3D = entry["frame"] as MeshInstance3D
+			var building4: MeshInstance3D = entry["building"] as MeshInstance3D
+			var lights4: MeshInstance3D = entry["lights"] as MeshInstance3D
+			var dots4: MeshInstance3D = entry["dots"] as MeshInstance3D
+			var at4: Vector3 = entry["at"] as Vector3
+			var side4: int = int(entry["side"])
+			frame4.scale.y = 0.012
+			building4.scale.y = 0.035
+			lights4.scale.y = 0.035
+			lights4.visible = false
+			dots4.visible = false
+			dots4.position = at4 + Vector3(side4 * 1.73, 1.97, 7.7)
+			dots4.scale = Vector3.ONE * 0.07
+			entry["state"] = 4
+			continue
+
+		# Active rising (state 1) or splitting/drifting (state 3)
 		var frame: MeshInstance3D = entry["frame"] as MeshInstance3D
 		var building: MeshInstance3D = entry["building"] as MeshInstance3D
 		var lights: MeshInstance3D = entry["lights"] as MeshInstance3D
 		var dots: MeshInstance3D = entry["dots"] as MeshInstance3D
 		var at: Vector3 = entry["at"] as Vector3
 		var side: int = int(entry["side"])
-		var riseStart: float = float(entry["riseStart"])
 		var riseEnd: float = float(entry["riseEnd"])
 		var fillStart: float = float(entry["fillStart"])
-		var fillEnd: float = float(entry["fillEnd"])
-		var split: float = float(entry["split"])
-		var shrink: float = 1.0 - smoothstep(split, split + 0.43, time)
-		frame.scale.y = 0.012 + smoothstep(riseStart, riseEnd, time) * shrink
-		building.scale.y = 0.035 + smoothstep(fillStart, fillEnd, time) * shrink
-		lights.scale.y = building.scale.y
-		lights.visible = time > fillEnd - 0.04 and time < split + 0.22
-		dots.visible = time > split - 0.09 and time < split + 2.21
-		var drift: float = smoothstep(split, split + 2.21, time)
-		dots.position = at + Vector3(side * 1.73, 1.97 + 1.51 * sin(PI * drift), 7.7) * drift
-		dots.scale = Vector3.ONE * (1.0 + 0.42 * sin(PI * drift) - 0.93 * drift)
+		if time < fillEnd:
+			frame.scale.y = 0.012 + smoothstep(riseStart, riseEnd, time)
+			var bSY: float = 0.035 + smoothstep(fillStart, fillEnd, time)
+			building.scale.y = bSY
+			lights.scale.y = bSY
+			var lVis: bool = time > fillEnd - 0.04
+			if lights.visible != lVis:
+				lights.visible = lVis
+			if prevState != 0 and prevState != 1:
+				dots.visible = false
+				dots.position = at
+				dots.scale = Vector3.ONE
+			entry["state"] = 1
+		else:
+			var shrink: float = 1.0 - smoothstep(split, split + 0.43, time)
+			frame.scale.y = 0.012 + shrink
+			var bSY2: float = 0.035 + shrink
+			building.scale.y = bSY2
+			lights.scale.y = bSY2
+			var lVis2: bool = time < split + 0.22
+			if lights.visible != lVis2:
+				lights.visible = lVis2
+			if not dots.visible:
+				dots.visible = true
+			var drift: float = smoothstep(split, split + 2.21, time)
+			dots.position = at + Vector3(side * 1.73, 1.97 + 1.51 * sin(PI * drift), 7.7) * drift
+			dots.scale = Vector3.ONE * (1.0 + 0.42 * sin(PI * drift) - 0.93 * drift)
+			entry["state"] = 3

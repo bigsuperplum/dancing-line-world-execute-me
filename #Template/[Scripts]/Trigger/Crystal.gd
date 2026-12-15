@@ -183,8 +183,9 @@ func _start_lightning() -> void:
 	aura.global_transform = Transform3D(Basis.IDENTITY, contentRoot.global_position)
 	aura.restart()
 	aura.emitting = true
-	crystalLight.light_energy = COLLECTION_LIGHT_ENERGY
-	crystalLight.visible = true
+	if not (OS.has_feature("web") and GraphicsQuality.qualityLevel <= 1):
+		crystalLight.light_energy = COLLECTION_LIGHT_ENERGY
+		crystalLight.visible = true
 
 func _on_revive() -> void:
 	# Unity Crystal.ResetData: 复活时销毁收集特效 (Destroy(effect))

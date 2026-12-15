@@ -565,7 +565,8 @@ func _update_tail_body(tail: MeshInstance3D, _center: Vector3, length: float) ->
 	var tailScale: Vector3 = Vector3(1.0, 1.0, length)
 	tail.scale = tailScale
 	tail.position = Vector3(0, 0, length * 0.5)
-	_update_tail_collision(tail, tailScale)
+	if not body.freeze:
+		_update_tail_collision(tail, tailScale)
 
 func _update_tail_collision(tail: MeshInstance3D, tailScale: Vector3) -> void:
 	var body: RigidBody3D = tail.get_parent() as RigidBody3D

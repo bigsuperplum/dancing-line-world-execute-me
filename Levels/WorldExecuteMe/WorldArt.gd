@@ -7,6 +7,7 @@ const CYAN: Color = Color("26dfdc")
 const RED: Color = Color("ed3038")
 const VIOLET: Color = Color("7772ed")
 const FONT: Font = preload("res://Levels/WorldExecuteMe/fonts/MiSans-Subset.ttf")
+const WEMShared = preload("res://Levels/WorldExecuteMe/SharedShaders.gd")
 
 var stageStarts: PackedFloat64Array = PackedFloat64Array([0.0, 24.213, 48.213, 75.9053077, 103.5976154, 131.2899231, 162.72, 184.8283846])
 var stageNames: Array[String] = ["01 / 电源与进程", "02 / 坐标与图形", "03 / 连接与集合", "04 / 对象与机械", "05 / 错误与隔离", "06 / 执行序列", "07 / 无法逃离的循环", "08 / 爱的表达式"]
@@ -1089,55 +1090,8 @@ func buildProtectionGuardRailMM() -> void:
 
 	if transforms.is_empty():
 		return
-	var guardShader: Shader = Shader.new()
-	guardShader.code = """
-shader_type spatial;
-render_mode unshaded, cull_disabled;
-
-uniform float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-
-varying float v_kind;
-varying float v_lock_u;
-varying float v_fade;
-varying float v_surge;
-
-void vertex() {
-	float spawn_t = INSTANCE_CUSTOM.r;
-	float lock_t = INSTANCE_CUSTOM.g;
-	float kind = INSTANCE_CUSTOM.a;
-	float fade = 1.0 - smoothstep(3.74, 3.89, u_song_time);
-	float appear = 0.0;
-	if (kind < 0.5) {
-		appear = smoothstep(spawn_t, spawn_t + 0.34, u_song_time);
-		float y01 = VERTEX.y + 0.5;
-		VERTEX.y = y01 * appear;
-	} else {
-		appear = smoothstep(lock_t - 0.16, lock_t + 0.12, u_song_time);
-		VERTEX.z *= appear;
-		VERTEX.y -= (1.0 - appear) * 2.2;
-	}
-	if (appear <= 0.002 || fade <= 0.002) {
-		VERTEX = vec3(0.0);
-	}
-	v_kind = kind;
-	v_lock_u = smoothstep(3.15, 3.28, u_song_time);
-	v_fade = fade;
-	float dt_prot = u_song_time - 3.213;
-	v_surge = exp(-(dt_prot * dt_prot) / 0.065);
-}
-
-void fragment() {
-	vec3 cyan_col = vec3(0.22, 0.88, 0.95);
-	vec3 gold_col = vec3(0.96, 0.82, 0.42);
-	vec3 white_col = vec3(0.92, 0.99, 1.0);
-	vec3 base_col = mix(cyan_col, gold_col, v_lock_u * (v_kind > 0.5 ? 0.55 : 0.25));
-	float boost = 1.15 + u_beat_pulse * 0.35 + v_surge * 1.10;
-	ALBEDO = mix(base_col, white_col, v_surge * 0.55) * boost * v_fade;
-}
-"""
 	protectionGuardRailMaterial = ShaderMaterial.new()
-	protectionGuardRailMaterial.shader = guardShader
+	protectionGuardRailMaterial.shader = WEMShared.getProtectionGuardRailShader()
 	var mm: MultiMesh = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = false
@@ -1160,58 +1114,9 @@ void fragment() {
 func buildPieceImpactRippleShader() -> ShaderMaterial:
 	if pieceImpactRippleMaterial != null:
 		return pieceImpactRippleMaterial
-	var rippleShader: Shader = Shader.new()
-	rippleShader.code = """
-shader_type spatial;
-render_mode unshaded, cull_disabled, blend_add, depth_draw_never, fog_disabled;
-
-uniform float u_song_time = 0.0;
-
-varying float v_age;
-varying float v_layer;
-varying float v_seed;
-
-void vertex() {
-	float impact_t = INSTANCE_CUSTOM.r;
-	float dt = u_song_time - impact_t;
-	if (dt < 0.0 || dt > 1.15) {
-		VERTEX = vec3(0.0);
-		v_age = 1.0;
-	} else {
-		v_age = clamp(dt / 1.15, 0.0, 1.0);
-	}
-	v_layer = INSTANCE_CUSTOM.a;
-	v_seed = INSTANCE_CUSTOM.b;
-}
-
-void fragment() {
-	vec2 p = UV * 2.0 - vec2(1.0);
-	float r = length(p);
-	if (r > 1.0 || v_age >= 0.995) {
-		discard;
-	}
-	float ease_out = 1.0 - pow(1.0 - v_age, 3.0);
-	float wave_r = mix(0.14, 0.96, ease_out);
-	float ring_w = mix(0.11, 0.032, v_age);
-	float main_ring = smoothstep(ring_w, 0.0, abs(r - wave_r));
-	float inner_ring = smoothstep(ring_w * 0.7, 0.0, abs(r - wave_r * 0.64)) * 0.55;
-	float cross_ticks = (smoothstep(0.032, 0.0, abs(p.x)) + smoothstep(0.032, 0.0, abs(p.y))) * step(wave_r * 0.45, r) * step(r, wave_r) * 0.35;
-	float impact_flash = exp(-r * 4.5) * exp(-v_age * 7.2) * 0.95;
-	float fade = (1.0 - v_age) * (1.0 - v_age);
-	float fogAtten = 1.0 - smoothstep(48.0, 86.0, length(VERTEX));
-	float intensity = (main_ring + inner_ring + cross_ticks + impact_flash) * fade * fogAtten;
-	if (intensity < 0.015) {
-		discard;
-	}
-	vec3 cyan_col = vec3(0.24, 0.90, 0.96);
-	vec3 gold_col = vec3(0.96, 0.80, 0.42);
-	vec3 col = mix(gold_col, cyan_col, clamp(v_age * 1.45 + v_layer * 0.35, 0.0, 1.0));
-	ALBEDO = col * intensity * 1.35;
-	ALPHA = clamp(intensity, 0.0, 1.0);
-}
-"""
 	pieceImpactRippleMaterial = ShaderMaterial.new()
-	pieceImpactRippleMaterial.shader = rippleShader
+	pieceImpactRippleMaterial.shader = WEMShared.getSharedUnshadedAddShader()
+	pieceImpactRippleMaterial.set_shader_parameter(&"uMode", WEMShared.ADD_IMPACT_RIPPLE)
 	return pieceImpactRippleMaterial
 
 func registerPieceImpactRipples(impacts: Array[Dictionary]) -> void:
@@ -1300,58 +1205,9 @@ func buildEraseDebrisMM() -> void:
 		colors.append(Color(sizeX, sizeY, sizeZ, h1))
 		customs.append(Color(detachTime, outVec.x, outVec.z, spinSpeed))
 
-	var debrisShader: Shader = Shader.new()
-	debrisShader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform float u_song_time = 0.0;
-
-varying float v_dt;
-varying float v_seed;
-
-void vertex() {
-	float detach_t = INSTANCE_CUSTOM.r;
-	float vx = INSTANCE_CUSTOM.g;
-	float vz = INSTANCE_CUSTOM.b;
-	float spin = INSTANCE_CUSTOM.a;
-	float dt = u_song_time - detach_t;
-	v_dt = dt;
-	v_seed = COLOR.a;
-	if (dt <= 0.0 || dt > 1.50) {
-		VERTEX = vec3(0.0);
-	} else {
-		float pop_in = smoothstep(0.0, 0.05, dt);
-		float fade_out = 1.0 - smoothstep(0.92, 1.50, dt);
-		vec3 dims = COLOR.rgb * (pop_in * fade_out);
-		vec3 p = VERTEX * dims;
-		vec3 axis = normalize(vec3(vx + 0.31, 0.74, vz - 0.27));
-		float ang = dt * spin;
-		float ca = cos(ang);
-		float sa = sin(ang);
-		vec3 rot_p = p * ca + cross(axis, p) * sa + axis * dot(axis, p) * (1.0 - ca);
-		vec3 rot_n = NORMAL * ca + cross(axis, NORMAL) * sa + axis * dot(axis, NORMAL) * (1.0 - ca);
-		vec3 disp = vec3(vx * dt, 1.45 * dt - 7.2 * dt * dt, vz * dt);
-		VERTEX = rot_p + disp;
-		NORMAL = normalize(rot_n);
-	}
-}
-
-void fragment() {
-	if (v_dt <= 0.0 || v_dt > 1.50) {
-		discard;
-	}
-	float glow = exp(-v_dt * 2.5);
-	vec3 shard_col = mix(vec3(0.14, 0.18, 0.24), vec3(0.24, 0.29, 0.36), v_seed);
-	vec3 crimson = vec3(0.94, 0.16, 0.25);
-	ALBEDO = mix(shard_col, crimson, glow * 0.45);
-	ROUGHNESS = 0.46;
-	METALLIC = 0.25;
-	EMISSION = crimson * (glow * 1.45 + 0.22);
-}
-"""
 	eraseDebrisMaterial = ShaderMaterial.new()
-	eraseDebrisMaterial.shader = debrisShader
+	eraseDebrisMaterial.shader = WEMShared.getSharedLitDiscardShader()
+	eraseDebrisMaterial.set_shader_parameter(&"uMode", WEMShared.DISCARD_ERASE_DEBRIS)
 	var mm: MultiMesh = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -1449,146 +1305,9 @@ func buildRouteTurnAnchorsMM() -> void:
 
 	if transforms.is_empty():
 		return
-	var anchorShader: Shader = Shader.new()
-	anchorShader.code = """
-shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
-
-uniform highp float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-
-varying vec3 v_col;
-varying float v_turn_t;
-varying float v_style;
-varying float v_turn_sign;
-varying float v_bright;
-
-float sdRoundedSquare(vec2 q, float half_size, float corner_r) {
-	vec2 d = abs(q) - vec2(half_size);
-	return length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - corner_r;
-}
-
-void vertex() {
-	v_col = pow(max(COLOR.rgb, vec3(0.0)), vec3(2.2));
-	v_turn_t = INSTANCE_CUSTOM.r;
-	v_style = INSTANCE_CUSTOM.g;
-	v_turn_sign = INSTANCE_CUSTOM.b;
-	v_bright = INSTANCE_CUSTOM.a;
-}
-
-void fragment() {
-	vec2 p = UV * 2.0 - vec2(1.0);
-	if (abs(p.x) > 0.99 || abs(p.y) > 0.99) {
-		discard;
-	}
-	float dt_ahead = v_turn_t - u_song_time;
-	bool is_p3_garden = abs(v_style - 1.0) < 0.25;
-	bool is_p5_iso    = abs(v_style - 3.0) < 0.25;
-	bool is_void_br   = abs(v_style - 4.0) < 0.25;
-	bool is_p6_dial   = abs(v_style - 5.0) < 0.25;
-	bool is_flush     = is_p3_garden || is_p5_iso || is_p6_dial;
-
-	// Synchronize Ch.07A marks with void_reveal materialization; fade out cleanly behind tail
-	float vis_ahead = is_void_br
-		? smoothstep(1.60, 1.00, dt_ahead)
-		: smoothstep(7.20, 4.80, dt_ahead);
-	float vis_behind = 1.0 - smoothstep(1.65, 2.85, -dt_ahead);
-	float post_settle = mix(1.0, 0.26, smoothstep(0.02, 0.48, -dt_ahead));
-	float vis_env = vis_ahead * vis_behind;
-	if (vis_env < 0.01) {
-		discard;
-	}
-
-	// Smooth beat-approach & on-beat confirmation envelope (zero circular radar gizmos)
-	float approach_u = smoothstep(0.95, 0.02, dt_ahead) * (1.0 - smoothstep(-0.02, 0.14, -dt_ahead));
-	float hit_flash = exp(-pow(dt_ahead / 0.12, 2.0));
-	float hit_age = clamp(-dt_ahead / 0.38, 0.0, 1.0);
-	float hit_echo_env = step(0.0, -dt_ahead) * (1.0 - hit_age) * (1.0 - hit_age);
-
-	vec3 base_col = v_col;
-	float final_alpha = 0.0;
-	vec3 out_col = base_col;
-
-	if (is_flush) {
-		// FlushObstaclePlaza (P3 / P5 / P6): warm rounded-diamond stepping-stone tile with delicate twin frame
-		vec2 q = vec2(p.x + p.y, p.y - p.x) * 0.70710678;
-		float sd_tile = sdRoundedSquare(q, 0.44, 0.11);
-		float tile_fill = 1.0 - smoothstep(-0.025, 0.020, sd_tile);
-		float outer_frame = 1.0 - smoothstep(0.016, 0.042, abs(sd_tile));
-		float inner_frame = 1.0 - smoothstep(0.014, 0.036, abs(sd_tile + 0.12));
-		float center_lozenge = 1.0 - smoothstep(0.075, 0.125, abs(p.x) + abs(p.y));
-		float echo_ring = (1.0 - smoothstep(0.016, 0.042, abs(sd_tile - mix(0.0, 0.16, hit_age)))) * hit_echo_env;
-
-		if (is_p5_iso) {
-			// P5 Isolation: ultra-restrained clinical ceramic double hairline
-			float iso_shift = smoothstep(112.4, 114.2, u_song_time);
-			vec3 iso_crimson = vec3(0.56, 0.11, 0.16);
-			vec3 frame_col = mix(base_col, iso_crimson, iso_shift * 0.72);
-			float line_mask = max(outer_frame * 0.72, max(inner_frame * 0.45, center_lozenge * 0.55));
-			float base_op = mix(0.30, 0.54, approach_u * 0.75 + hit_flash * 0.55);
-			final_alpha = clamp((line_mask * post_settle + echo_ring * 0.45) * base_op + tile_fill * 0.05 * post_settle, 0.0, 0.62) * vis_env;
-			out_col = mix(vec3(0.76, 0.80, 0.85), frame_col, clamp(line_mask + echo_ring, 0.0, 1.0));
-		} else if (is_p3_garden) {
-			// P3 Storybook Garden: warm pale-ivory stepping stone + dusty-rose / sage-teal twin hairline
-			vec3 warm_stone = vec3(0.92, 0.88, 0.80);
-			float line_mask = max(outer_frame * 0.84, max(inner_frame * 0.52, center_lozenge * 0.62));
-			float fill_op = (0.20 + 0.14 * approach_u + 0.14 * hit_flash) * post_settle;
-			float line_op = (0.50 + 0.24 * approach_u + 0.22 * hit_flash) * post_settle;
-			final_alpha = clamp(max(tile_fill * fill_op, line_mask * line_op) + echo_ring * 0.45, 0.0, 0.82) * vis_env;
-			out_col = mix(warm_stone, base_col, clamp(line_mask * 0.92 + echo_ring * 0.85, 0.0, 1.0));
-			out_col = mix(out_col, vec3(0.98, 0.94, 0.88), hit_flash * 0.25);
-		} else {
-			// P6 Astronomical Dial: soft silver-ivory stepping tile + antique-brass outer & slate-blue inner frame
-			float n4_shift = smoothstep(173.2, 173.9, v_turn_t);
-			vec3 dial_ivory = vec3(0.92, 0.95, 0.98);
-			vec3 inner_slate = mix(vec3(0.16, 0.30, 0.54), vec3(0.68, 0.10, 0.16), n4_shift);
-			vec3 outer_brass = mix(base_col, vec3(0.68, 0.10, 0.16), n4_shift * 0.55);
-			float line_mask = max(outer_frame * 0.86, max(inner_frame * 0.62, center_lozenge * 0.64));
-			float fill_op = (0.22 + 0.14 * approach_u + 0.14 * hit_flash) * post_settle;
-			float line_op = (0.52 + 0.24 * approach_u + 0.22 * hit_flash) * post_settle;
-			final_alpha = clamp(max(tile_fill * fill_op, line_mask * line_op) + echo_ring * 0.48, 0.0, 0.84) * vis_env;
-			vec3 trim_col = mix(outer_brass, inner_slate, clamp(inner_frame * 0.85 + center_lozenge * 0.90, 0.0, 1.0));
-			out_col = mix(dial_ivory, trim_col, clamp(line_mask * 0.94 + echo_ring * 0.85, 0.0, 1.0));
-		}
-	} else {
-		// AsymmetricSlabs (P2 / P4 / P7) & Ch.07A: ultra-minimalist tiny solid diamond + fine L-corner engrave
-		// Zero outer circle, zero nested boxes; quiet idle opacity (0.30-0.42), gently illuminates on beat approach
-		vec2 lp = vec2(p.x * (-v_turn_sign), p.y);
-		float d_diamond = abs(p.x) + abs(p.y);
-		float tiny_diamond = 1.0 - smoothstep(0.20, 0.27, d_diamond);
-		// Fine L-shaped engraved corner bracket hugging the outer turn elbow (+lp.x, -lp.y)
-		float l_leg_v = (1.0 - smoothstep(0.024, 0.058, abs(lp.x - 0.56))) * smoothstep(-0.60, -0.57, lp.y) * (1.0 - smoothstep(0.20, 0.28, lp.y));
-		float l_leg_h = (1.0 - smoothstep(0.024, 0.058, abs(lp.y + 0.56))) * smoothstep(-0.28, -0.20, lp.x) * (1.0 - smoothstep(0.57, 0.60, lp.x));
-		float l_bracket = max(l_leg_v, l_leg_h);
-		float beat_echo = (1.0 - smoothstep(0.024, 0.060, abs(d_diamond - mix(0.28, 0.72, hit_age)))) * hit_echo_env;
-
-		float shape = max(tiny_diamond, l_bracket * 0.86);
-		float idle_op = (v_bright > 0.5) ? 0.38 : 0.36;
-		float active_op = clamp(idle_op + approach_u * 0.34 + hit_flash * 0.32, 0.0, 0.82);
-		final_alpha = clamp(shape * active_op * post_settle + beat_echo * 0.42, 0.0, 0.82) * vis_env;
-
-		if (is_void_br) {
-			vec3 void_crimson = vec3(0.76, 0.08, 0.14);
-			out_col = mix(base_col, void_crimson, approach_u * 0.55 + hit_flash * 0.78);
-		} else if (v_bright > 0.5) {
-			// P4 carved antique bronze mark on pale limestone
-			out_col = mix(base_col, vec3(0.78, 0.58, 0.26), approach_u * 0.28 + hit_flash * 0.45);
-		} else {
-			// P2 / P7 dark stages: stay richly chromatic at idle (zero blinding white ACES blowout!)
-			float chroma_gain = 0.92 + approach_u * 0.36 + hit_flash * 0.52 + u_beat_pulse * 0.10;
-			out_col = mix(base_col, vec3(0.95, 0.92, 0.88), hit_flash * 0.28) * chroma_gain;
-		}
-	}
-
-	if (final_alpha < 0.015) {
-		discard;
-	}
-	ALBEDO = out_col;
-	ALPHA = final_alpha;
-}
-"""
 	routeTurnAnchorsMaterial = ShaderMaterial.new()
-	routeTurnAnchorsMaterial.shader = anchorShader
+	routeTurnAnchorsMaterial.shader = WEMShared.getSharedUnshadedMixShader()
+	routeTurnAnchorsMaterial.set_shader_parameter(&"uMode", WEMShared.MIX_ROUTE_TURN_ANCHORS)
 	var quadMesh: PlaneMesh = PlaneMesh.new()
 	quadMesh.size = Vector2(2.0, 2.0)
 	var mm: MultiMesh = MultiMesh.new()
@@ -1685,76 +1404,9 @@ func buildExecStage3ShardsMM() -> void:
 
 	if transforms.is_empty():
 		return
-	var shardShader: Shader = Shader.new()
-	shardShader.code = """
-shader_type spatial;
-render_mode cull_disabled;
-
-uniform highp float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-uniform float u_half_bar_pulse = 0.0;
-
-varying float v_tone;
-varying float v_env;
-varying float v_near;
-
-void vertex() {
-	float sample_t = INSTANCE_CUSTOM.r;
-	float bob_phase = INSTANCE_CUSTOM.g;
-	float spin_rate = INSTANCE_CUSTOM.b;
-	float appear = smoothstep(153.85, 155.10, u_song_time) * (1.0 - smoothstep(158.88, 159.14, u_song_time));
-	v_tone = COLOR.a;
-	v_env = appear;
-	v_near = exp(-abs(sample_t - u_song_time) * 0.48);
-	if (appear <= 0.002) {
-		VERTEX = vec3(0.0);
-	} else {
-		float beat_lift = u_beat_pulse * 0.18 + u_half_bar_pulse * 0.12;
-		vec3 dims = COLOR.rgb * appear * (0.94 + u_beat_pulse * 0.14);
-		vec3 p = VERTEX * dims;
-		float ang = u_song_time * spin_rate + bob_phase;
-		float ca = cos(ang);
-		float sa = sin(ang);
-		vec3 rot_p = vec3(p.x * ca - p.z * sa, p.y, p.x * sa + p.z * ca);
-		vec3 rot_n = vec3(NORMAL.x * ca - NORMAL.z * sa, NORMAL.y, NORMAL.x * sa + NORMAL.z * ca);
-		float bob_y = sin(u_song_time * 2.55 + bob_phase) * 0.22 + beat_lift;
-		VERTEX = rot_p + vec3(0.0, bob_y, 0.0);
-		NORMAL = normalize(rot_n);
-	}
-}
-
-void fragment() {
-	if (v_env <= 0.002) {
-		discard;
-	}
-	vec3 obsidian = vec3(0.032, 0.036, 0.058);
-	vec3 crimson  = vec3(0.98, 0.10, 0.24);
-	vec3 elec_cyan = vec3(0.10, 0.90, 1.00);
-	float pulse = 0.72 + 0.58 * u_beat_pulse + 0.35 * u_half_bar_pulse;
-	float edge_fresnel = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 2.2);
-	if (v_tone < 0.46) {
-		// Dark beveled obsidian crystal with razor crimson/cyan edge sheen
-		ALBEDO = obsidian;
-		ROUGHNESS = 0.22;
-		METALLIC = 0.65;
-		EMISSION = mix(crimson, elec_cyan, 0.32) * (0.14 + edge_fresnel * 1.10) * pulse * v_env;
-	} else if (v_tone < 0.84) {
-		// Luminous neon-crimson floating shard
-		ALBEDO = mix(obsidian, crimson, 0.72);
-		ROUGHNESS = 0.18;
-		METALLIC = 0.45;
-		EMISSION = crimson * (0.85 + edge_fresnel * 0.95 + v_near * 0.55) * pulse * v_env;
-	} else {
-		// Electric-cyan crystalline accent splinter
-		ALBEDO = mix(obsidian, elec_cyan, 0.65);
-		ROUGHNESS = 0.16;
-		METALLIC = 0.50;
-		EMISSION = elec_cyan * (0.78 + edge_fresnel * 0.85 + v_near * 0.45) * pulse * v_env;
-	}
-}
-"""
 	execStage3ShardsMaterial = ShaderMaterial.new()
-	execStage3ShardsMaterial.shader = shardShader
+	execStage3ShardsMaterial.shader = WEMShared.getSharedLitDiscardShader()
+	execStage3ShardsMaterial.set_shader_parameter(&"uMode", WEMShared.DISCARD_EXEC3_SHARDS)
 	var mm: MultiMesh = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -1805,12 +1457,12 @@ func updateRoadPerformMultiMeshes(songTime: float, beatPulse: float = 0.0, halfB
 		if pieceImpactRippleMM.visible != showRipple:
 			pieceImpactRippleMM.visible = showRipple
 		if pieceImpactRippleMaterial != null:
-			pieceImpactRippleMaterial.set_shader_parameter(&"u_song_time", songTime)
+			pieceImpactRippleMaterial.set_shader_parameter(&"uSongTime", songTime)
 	if eraseDebrisMM != null and is_instance_valid(eraseDebrisMM):
 		if eraseDebrisMM.visible != showDebris:
 			eraseDebrisMM.visible = showDebris
 		if eraseDebrisMaterial != null:
-			eraseDebrisMaterial.set_shader_parameter(&"u_song_time", songTime)
+			eraseDebrisMaterial.set_shader_parameter(&"uSongTime", songTime)
 	var _unusedHalfBar: float = halfBarPulse
 
 func dropChutePalette(evId: String) -> Dictionary:
@@ -2028,36 +1680,9 @@ func buildDropChuteGuides() -> void:
 		chevronCustoms.append(Color(evStart, 1.15, brightFlag, dropFlag))
 
 	if not railTransforms.is_empty():
-		var railShader: Shader = Shader.new()
-		railShader.code = """
-shader_type spatial;
-render_mode cull_back;
-
-uniform float u_e03_drop_offset = 0.0;
-
-varying vec3 v_col;
-varying float v_bright;
-
-void vertex() {
-	if (INSTANCE_CUSTOM.a > 0.5 && abs(u_e03_drop_offset) > 0.0001) {
-		vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		wp.y += u_e03_drop_offset;
-		VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
-	}
-	v_col = COLOR.rgb;
-	v_bright = INSTANCE_CUSTOM.b;
-}
-
-void fragment() {
-	float top_sheen = smoothstep(0.45, 0.95, NORMAL.y);
-	ALBEDO = v_col * (0.94 + 0.14 * top_sheen);
-	ROUGHNESS = mix(0.42, 0.56, v_bright);
-	METALLIC = mix(0.20, 0.06, v_bright);
-	EMISSION = v_col * mix(0.18, 0.04, v_bright);
-}
-"""
 		dropChuteRailsMaterial = ShaderMaterial.new()
-		dropChuteRailsMaterial.shader = railShader
+		dropChuteRailsMaterial.shader = WEMShared.getSharedLitCullBackShader()
+		dropChuteRailsMaterial.set_shader_parameter(&"uMode", WEMShared.CULLBACK_DROP_CHUTE_RAILS)
 		var mmRails: MultiMesh = MultiMesh.new()
 		mmRails.transform_format = MultiMesh.TRANSFORM_3D
 		mmRails.use_colors = true
@@ -2079,44 +1704,8 @@ void fragment() {
 		drawBatchCount += 1
 
 	if not flowTransforms.is_empty():
-		var flowShader: Shader = Shader.new()
-		flowShader.code = """
-shader_type spatial;
-render_mode unshaded, cull_back;
-
-uniform highp float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-uniform float u_e03_drop_offset = 0.0;
-
-varying vec3 v_col;
-varying float v_along;
-varying float v_bright;
-varying float v_ev_start;
-
-void vertex() {
-	v_along = (VERTEX.z + 0.5) * max(INSTANCE_CUSTOM.g, 0.5);
-	if (INSTANCE_CUSTOM.a > 0.5 && abs(u_e03_drop_offset) > 0.0001) {
-		vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		wp.y += u_e03_drop_offset;
-		VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
-	}
-	v_col = COLOR.rgb;
-	v_ev_start = INSTANCE_CUSTOM.r;
-	v_bright = INSTANCE_CUSTOM.b;
-}
-
-void fragment() {
-	float dt = v_ev_start - u_song_time;
-	float approach = smoothstep(2.6, 0.25, dt) * (1.0 - smoothstep(0.15, 0.95, -dt));
-	float pulse_pos = fract(v_along * 0.65 - u_song_time * 2.85);
-	float streak = smoothstep(0.45, 0.92, pulse_pos) * (1.0 - smoothstep(0.92, 1.0, pulse_pos));
-	vec3 dark_col = mix(v_col, vec3(0.96, 0.99, 1.0), streak * 0.42) * (0.85 + 0.35 * approach + u_beat_pulse * 0.12);
-	vec3 paper_col = mix(v_col * 0.82, mix(v_col, vec3(0.92, 0.98, 0.96), 0.35), streak * 0.55 + approach * 0.30);
-	ALBEDO = mix(dark_col, paper_col, v_bright);
-}
-"""
 		dropChuteFlowMaterial = ShaderMaterial.new()
-		dropChuteFlowMaterial.shader = flowShader
+		dropChuteFlowMaterial.shader = WEMShared.getDropChuteFlowShader()
 		var mmFlow: MultiMesh = MultiMesh.new()
 		mmFlow.transform_format = MultiMesh.TRANSFORM_3D
 		mmFlow.use_colors = true
@@ -2138,66 +1727,9 @@ void fragment() {
 		drawBatchCount += 1
 
 	if not chevronTransforms.is_empty():
-		var chevShader: Shader = Shader.new()
-		chevShader.code = """
-shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
-
-uniform highp float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-uniform float u_e03_drop_offset = 0.0;
-
-varying vec3 v_col;
-varying float v_ev_start;
-varying float v_prog;
-varying float v_bright;
-
-void vertex() {
-	if (INSTANCE_CUSTOM.a > 0.5 && abs(u_e03_drop_offset) > 0.0001) {
-		vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		wp.y += u_e03_drop_offset;
-		VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
-	}
-	v_col = COLOR.rgb;
-	v_ev_start = INSTANCE_CUSTOM.r;
-	v_prog = INSTANCE_CUSTOM.g;
-	v_bright = INSTANCE_CUSTOM.b;
-}
-
-void fragment() {
-	vec2 p = UV * 2.0 - vec2(1.0);
-	float dt = v_ev_start - u_song_time;
-	float vis_ahead = smoothstep(3.1, 1.6, dt);
-	float vis_after = 1.0 - smoothstep(0.08, 0.55, -dt);
-	float vis_env = vis_ahead * vis_after;
-	if (vis_env < 0.01) {
-		discard;
-	}
-	// Acute ~60-deg forward arrow chevrons (tip toward +p.y == +fwd, unmistakable under 45-deg isometric camera)
-	float ax = abs(p.x);
-	float main_y = 0.70 - ax * 1.52;
-	float sub_y = 0.14 - ax * 1.52;
-	float main_mask = (1.0 - smoothstep(0.68, 0.82, ax)) * smoothstep(-0.75, -0.58, p.y);
-	float sub_mask = (1.0 - smoothstep(0.52, 0.66, ax)) * smoothstep(-0.92, -0.75, p.y);
-	float main_bar = (1.0 - smoothstep(0.085, 0.165, abs(p.y - main_y))) * main_mask;
-	float sub_bar = (1.0 - smoothstep(0.068, 0.140, abs(p.y - sub_y))) * sub_mask * 0.68;
-	float stem = (1.0 - smoothstep(0.055, 0.110, ax)) * smoothstep(-0.72, -0.52, p.y) * (1.0 - smoothstep(0.45, 0.66, p.y)) * 0.45;
-	float shape = max(main_bar, max(sub_bar, stem));
-	if (shape < 0.02) {
-		discard;
-	}
-	float wave = 0.5 + 0.5 * sin(v_prog * 4.2 - u_song_time * 9.5);
-	float urgency = smoothstep(1.35, 0.10, dt);
-	float alpha_base = mix(0.48, 0.82, urgency * 0.65 + wave * 0.35);
-	float alpha_val = clamp(shape * alpha_base * vis_env, 0.0, 0.86);
-	vec3 dark_col = mix(v_col, vec3(0.95, 0.98, 1.0), wave * 0.25) * (1.04 + urgency * 0.28 + u_beat_pulse * 0.10);
-	vec3 paper_col = mix(v_col * 0.68, v_col * 0.96, wave * 0.55 + urgency * 0.35);
-	ALBEDO = mix(dark_col, paper_col, v_bright);
-	ALPHA = alpha_val;
-}
-"""
 		dropForwardGuidesMaterial = ShaderMaterial.new()
-		dropForwardGuidesMaterial.shader = chevShader
+		dropForwardGuidesMaterial.shader = WEMShared.getSharedUnshadedMixShader()
+		dropForwardGuidesMaterial.set_shader_parameter(&"uMode", WEMShared.MIX_DROP_FORWARD_GUIDES)
 		var planeMesh: PlaneMesh = PlaneMesh.new()
 		planeMesh.size = Vector2(1.0, 1.0)
 		var mmChev: MultiMesh = MultiMesh.new()
@@ -2230,7 +1762,7 @@ func updateDropChuteGuides(time: float, beatPulse: float) -> void:
 		if dropChuteRailsMM.visible != anyVisible:
 			dropChuteRailsMM.visible = anyVisible
 		if anyVisible and dropChuteRailsMaterial != null:
-			dropChuteRailsMaterial.set_shader_parameter(&"u_e03_drop_offset", dropDeckOffsetY)
+			dropChuteRailsMaterial.set_shader_parameter(&"uDropOffset", dropDeckOffsetY)
 	if dropChuteFlowMM != null and is_instance_valid(dropChuteFlowMM):
 		if dropChuteFlowMM.visible != anyVisible:
 			dropChuteFlowMM.visible = anyVisible
@@ -2242,9 +1774,9 @@ func updateDropChuteGuides(time: float, beatPulse: float) -> void:
 		if dropForwardGuidesMM.visible != anyVisible:
 			dropForwardGuidesMM.visible = anyVisible
 		if anyVisible and dropForwardGuidesMaterial != null:
-			dropForwardGuidesMaterial.set_shader_parameter(&"u_song_time", time)
-			dropForwardGuidesMaterial.set_shader_parameter(&"u_beat_pulse", beatPulse)
-			dropForwardGuidesMaterial.set_shader_parameter(&"u_e03_drop_offset", dropDeckOffsetY)
+			dropForwardGuidesMaterial.set_shader_parameter(&"uSongTime", time)
+			dropForwardGuidesMaterial.set_shader_parameter(&"uBeatPulse", beatPulse)
+			dropForwardGuidesMaterial.set_shader_parameter(&"uDropOffset", dropDeckOffsetY)
 
 func updateWorld(time: float, playerPosition: Vector3, delta: float, vocalStrength: float, rhythm: Dictionary = {}) -> void:
 	cullAccumulator += delta
@@ -2353,24 +1885,9 @@ func buildCloudCruiseDecor() -> void:
 	var sideDir: Vector3 = Vector3.UP.cross(horizDir).normalized()
 
 	# 1. 3 Slender Soft-Glow Sky Halos strictly on ascent & apex (u = 0.14, 0.34, 0.54; t <= 145.63s; 0 sightline overlap with runway/Card 01-04)
-	var ringShader: Shader = Shader.new()
-	ringShader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_mix, depth_draw_never;
-uniform float u_song_time = 0.0;
-uniform float u_beat_pulse = 0.0;
-varying vec4 v_col;
-void vertex() {
-	v_col = COLOR;
-}
-void fragment() {
-	float fres = pow(1.0 - abs(dot(normalize(NORMAL), normalize(VIEW))), 1.5);
-	ALBEDO = v_col.rgb * (0.84 + 0.28 * fres + 0.12 * u_beat_pulse);
-	ALPHA = v_col.a;
-}
-"""
 	cloudCruiseRingsMaterial = ShaderMaterial.new()
-	cloudCruiseRingsMaterial.shader = ringShader
+	cloudCruiseRingsMaterial.shader = WEMShared.getSharedUnshadedMixShader()
+	cloudCruiseRingsMaterial.set_shader_parameter(&"uMode", WEMShared.MIX_CLOUD_CRUISE_RINGS)
 	var ringFracs: Array[float] = [0.14, 0.34, 0.54]
 	var ringColors: Array[Color] = [
 		Color("f0b464"), Color("f28290"), Color("f8d688"),
@@ -2394,12 +1911,14 @@ void fragment() {
 	var mmRings: MultiMesh = MultiMesh.new()
 	mmRings.transform_format = MultiMesh.TRANSFORM_3D
 	mmRings.use_colors = true
+	mmRings.use_custom_data = true
 	mmRings.mesh = buildCloudCruiseRingMesh()
 	mmRings.instance_count = cloudCruiseRingData.size()
 	for i: int in range(cloudCruiseRingData.size()):
 		var rd: Dictionary = cloudCruiseRingData[i]
 		mmRings.set_instance_transform(i, Transform3D(rd["basis"] as Basis, rd["pos"] as Vector3))
 		mmRings.set_instance_color(i, rd["color"] as Color)
+		mmRings.set_instance_custom_data(i, Color(0.0, 0.0, 0.0, 0.0))
 	cloudCruiseRingsMM = MultiMeshInstance3D.new()
 	cloudCruiseRingsMM.name = "MVCloudCruiseRingsMM"
 	cloudCruiseRingsMM.multimesh = mmRings
@@ -2411,25 +1930,9 @@ void fragment() {
 	drawBatchCount += 1
 
 	# 2. Sleek Low-Opacity Feathered Atmospheric Cloud Ribbons (pushed far out latOff=9.5..21m, low yDrop=4.8..9.2m, ends by u<=0.66)
-	var raftShader: Shader = Shader.new()
-	raftShader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_mix, depth_draw_never;
-uniform float u_song_time = 0.0;
-varying vec4 v_col;
-void vertex() {
-	v_col = COLOR;
-}
-void fragment() {
-	vec2 q = UV * 2.0 - 1.0;
-	float r2 = dot(q, q);
-	float feather = exp(-r2 * 3.6) * smoothstep(1.0, 0.20, sqrt(r2));
-	ALBEDO = v_col.rgb;
-	ALPHA = v_col.a * feather;
-}
-"""
 	cloudCruiseRaftsMaterial = ShaderMaterial.new()
-	cloudCruiseRaftsMaterial.shader = raftShader
+	cloudCruiseRaftsMaterial.shader = WEMShared.getSharedUnshadedMixShader()
+	cloudCruiseRaftsMaterial.set_shader_parameter(&"uMode", WEMShared.MIX_CLOUD_CRUISE_RAFTS)
 	var ribbonMesh: ArrayMesh = buildCloudCruiseRibbonMesh()
 	var raftBasisBase: Basis = Basis.looking_at(horizDir, Vector3.UP)
 	for i: int in range(22):
@@ -2463,12 +1966,14 @@ void fragment() {
 	var mmRafts: MultiMesh = MultiMesh.new()
 	mmRafts.transform_format = MultiMesh.TRANSFORM_3D
 	mmRafts.use_colors = true
+	mmRafts.use_custom_data = true
 	mmRafts.mesh = ribbonMesh
 	mmRafts.instance_count = cloudCruiseRaftData.size()
 	for i: int in range(cloudCruiseRaftData.size()):
 		var fd: Dictionary = cloudCruiseRaftData[i]
 		mmRafts.set_instance_transform(i, Transform3D((fd["basis"] as Basis) * Basis.from_scale(fd["scale"] as Vector3), fd["basePos"] as Vector3))
 		mmRafts.set_instance_color(i, fd["color"] as Color)
+		mmRafts.set_instance_custom_data(i, Color(0.0, 0.0, 0.0, 0.0))
 	cloudCruiseRaftsMM = MultiMeshInstance3D.new()
 	cloudCruiseRaftsMM.name = "MVCloudCruiseRaftsMM"
 	cloudCruiseRaftsMM.multimesh = mmRafts
@@ -2480,22 +1985,14 @@ void fragment() {
 	drawBatchCount += 1
 
 	# 3. 16 Ultra-Slender Slipstream Wind Streaks flanking ascent & apex (fades completely before landing runway)
-	var streakShader: Shader = Shader.new()
-	streakShader.code = """
-shader_type spatial;
-render_mode cull_disabled, unshaded, blend_add, depth_draw_never, fog_disabled;
-varying vec4 v_col;
-void vertex() {
-	v_col = COLOR;
-}
-void fragment() {
-	float fogAtten = 1.0 - smoothstep(54.0, 96.0, length(VERTEX));
-	ALBEDO = v_col.rgb * fogAtten;
-	ALPHA = v_col.a * fogAtten;
-}
-"""
 	cloudCruiseStreaksMaterial = ShaderMaterial.new()
-	cloudCruiseStreaksMaterial.shader = streakShader
+	cloudCruiseStreaksMaterial.shader = WEMRuntimeCache.getSharedAddFadeShader()
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uUseVertAlpha", 1.0)
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uColorMul", 1.0)
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uAlphaMul", 1.0)
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uAlphaMax", 1.0)
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uFadeStart", 54.0)
+	cloudCruiseStreaksMaterial.set_shader_parameter(&"uFadeEnd", 96.0)
 	var streakBox: BoxMesh = BoxMesh.new()
 	streakBox.size = Vector3.ONE
 	for i: int in range(16):
@@ -2521,6 +2018,7 @@ void fragment() {
 	var mmStreaks: MultiMesh = MultiMesh.new()
 	mmStreaks.transform_format = MultiMesh.TRANSFORM_3D
 	mmStreaks.use_colors = true
+	mmStreaks.use_custom_data = true
 	mmStreaks.mesh = streakBox
 	mmStreaks.instance_count = cloudCruiseStreakData.size()
 	for i: int in range(cloudCruiseStreakData.size()):
@@ -2544,8 +2042,8 @@ func updateCloudCruiseDecor(time: float, beatPulse: float) -> void:
 		if cloudCruiseRingsMM.visible != showRings:
 			cloudCruiseRingsMM.visible = showRings
 		if showRings:
-			cloudCruiseRingsMaterial.set_shader_parameter(&"u_song_time", time)
-			cloudCruiseRingsMaterial.set_shader_parameter(&"u_beat_pulse", beatPulse)
+			cloudCruiseRingsMaterial.set_shader_parameter(&"uSongTime", time)
+			cloudCruiseRingsMaterial.set_shader_parameter(&"uBeatPulse", beatPulse)
 			var mmR: MultiMesh = cloudCruiseRingsMM.multimesh
 			for i: int in range(cloudCruiseRingData.size()):
 				var rd: Dictionary = cloudCruiseRingData[i]
@@ -2567,7 +2065,7 @@ func updateCloudCruiseDecor(time: float, beatPulse: float) -> void:
 		if cloudCruiseRaftsMM.visible != showClouds:
 			cloudCruiseRaftsMM.visible = showClouds
 		if showClouds:
-			cloudCruiseRaftsMaterial.set_shader_parameter(&"u_song_time", time)
+			cloudCruiseRaftsMaterial.set_shader_parameter(&"uSongTime", time)
 			var mmF: MultiMesh = cloudCruiseRaftsMM.multimesh
 			var env: float = smoothstep(142.6, 144.15, time) * (1.0 - smoothstep(145.95, 146.82, time))
 			for i: int in range(cloudCruiseRaftData.size()):

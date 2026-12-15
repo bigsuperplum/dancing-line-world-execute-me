@@ -21,6 +21,7 @@ const AMETHYST: Color = Color("3a2248")
 const BLUSH_CRYSTAL: Color = Color("f8b4cf")
 const ICE_LILAC: Color = Color("c9a2f2")
 const IVORY: Color = Color("fffaf5")
+const HIDDEN_XFORM: Transform3D = Transform3D(Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)), Vector3(0.0, -500.0, 0.0))
 
 class Relief:
 	var vertices: PackedVector3Array = []
@@ -145,6 +146,15 @@ var spineOffset: Vector3
 var memoryEnds: Array[Dictionary] = []
 var prevUpdateTime: float = -999.0
 var heartCleared: bool = false
+var _idleBeforeCh5: bool = false
+var _pressLastY: PackedFloat32Array = PackedFloat32Array()
+var _lastDoorAlpha: float = -1.0
+var _lastDoorY: float = 99999.0
+var _lastDoorSwing: float = -99999.0
+var _imprintSettled: bool = false
+var _imprintsHidden: bool = false
+var _glassShardHidden: PackedByteArray = PackedByteArray()
+var _clampShardHidden: PackedByteArray = PackedByteArray()
 var capHolder: Node3D
 var fixedCase: Node3D
 var returnLamps: Array[Dictionary] = []
@@ -327,6 +337,8 @@ func makeMachine() -> void:
 			for j: int in range(3):
 				pair.block(p + U * 0.71 - X * side * 0.31 + Z * (j - 1) * 0.82, Vector3(0.89, 0.09, 0.31), INK, Basis(U, 0.35))
 		presses.append(display(press, "Punch%02d" % i, pair))
+	_pressLastY.resize(presses.size())
+	_pressLastY.fill(99999.0)
 	display(press, "Feed", cylinders)
 
 func groupAt(parent: Node3D, label: String, p: Vector3) -> Node3D:
@@ -590,25 +602,30 @@ func makeRecovery() -> void:
 	rewindGate.visible = false
 
 func updateRecovery(time: float) -> void:
+	var opening: float = smoothstep(161.0,162.0,time) * (1.0-smoothstep(171.2,172.01,time))
+	var pull: float = smoothstep(172.59,172.88,time)
+	var loss: float = smoothstep(172.88,173.32,time)
+	var tipKey: Vector3 = Vector3(opening, pull, loss)
 	for joint: Dictionary in joints:
-		var opening: float = smoothstep(161.0,162.0,time) * (1.0-smoothstep(171.2,172.01,time))
-		var pull: float = smoothstep(172.59,172.88,time)
-		var loss: float = smoothstep(172.88,173.32,time)
 		var side: float = joint["side"]
 		var move: Vector3 = ACROSS*side*opening*3.0
 		var deck: StaticBody3D = joint["half"]
-		if deck.position != joint["p"] + move:
-			deck.position = joint["p"] + move
+		var targetPos: Vector3 = (joint["p"] as Vector3) + move
+		if deck.position != targetPos:
+			deck.position = targetPos
 			for i: int in [0,3]:
 				var face: PackedVector3Array = joint["faces"].slice(i,i+3)
 				for j: int in range(3):
 					face[j] += move
 				level.floorSurfaces[joint["first"]+i/3] = face
-		joint["tip"].position = X*side*(2.03-1.44*pull+1.52*loss) + Z*0.74 + U*0.008
-		joint["tip"].scale = Vector3.ONE * maxf(0.001,(1.0-opening)*(1.0-loss))
+		if joint.get("lastTipKey", Vector3(-1.0, -1.0, -1.0)) != tipKey:
+			joint["lastTipKey"] = tipKey
+			joint["tip"].position = X*side*(2.03-1.44*pull+1.52*loss) + Z*0.74 + U*0.008
+			joint["tip"].scale = Vector3.ONE * maxf(0.001,(1.0-opening)*(1.0-loss))
 	if time < 159.15 or time > 178.4:
 		return
-	rewindGate.visible = false
+	if rewindGate.visible:
+		rewindGate.visible = false
 
 func makeNotebook() -> void:
 	var page: Node3D = chapter("ExerciseBook",181.4,173.7,189.4)
@@ -854,6 +871,10 @@ func makeFreedomDoor() -> void:
 	freedomDoorBasePos = atTime(ruledSheet, 189.70)
 	freedomDoorRoot = groupAt(ruledSheet, "FreedomDoorMonolith", freedomDoorBasePos)
 	freedomDoorMat = ceramic.duplicate() as StandardMaterial3D
+	# Keep alpha mode fixed from build time with depth writes so StartPage prewarms the exact shader
+	# and zero runtime shader recompiles occur when the gate fades out at 190.02..190.38s.
+	freedomDoorMat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	freedomDoorMat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
 	freedomSentinelCrystals.clear()
 
 	var stoneShadow: Color = Color("dcd3e4")
@@ -1157,9 +1178,11 @@ func buildHeartShatterDebris() -> void:
 	glassMM.use_colors = true
 	glassMM.mesh = buildGlassShardMesh()
 	glassMM.instance_count = glassShatterShards.size()
+	_glassShardHidden.resize(glassShatterShards.size())
+	_glassShardHidden.fill(1)
 	for i: int in range(glassShatterShards.size()):
 		glassMM.set_instance_color(i, glassShatterShards[i]["color"] as Color)
-		glassMM.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+		glassMM.set_instance_transform(i, HIDDEN_XFORM)
 
 	glassShatterMat = StandardMaterial3D.new()
 	glassShatterMat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1216,9 +1239,11 @@ func buildHeartShatterDebris() -> void:
 	clampMM.use_colors = true
 	clampMM.mesh = buildClampSplinterMesh()
 	clampMM.instance_count = clampShatterShards.size()
+	_clampShardHidden.resize(clampShatterShards.size())
+	_clampShardHidden.fill(1)
 	for j: int in range(clampShatterShards.size()):
 		clampMM.set_instance_color(j, clampShatterShards[j]["color"] as Color)
-		clampMM.set_instance_transform(j, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+		clampMM.set_instance_transform(j, HIDDEN_XFORM)
 
 	clampShatterMat = StandardMaterial3D.new()
 	clampShatterMat.vertex_color_use_as_albedo = true
@@ -1241,14 +1266,24 @@ func buildHeartShatterDebris() -> void:
 func updateImprint(time: float) -> void:
 	if time < lastReflectTime or time < 185.54:
 		reflectedPositions.clear()
+		_imprintSettled = false
+	var prevReflect: float = lastReflectTime
 	lastReflectTime = time
 	if time < 185.55 or time > 192.58:
-		for imprint: Node3D in imprints:
-			imprint.visible = false
+		_imprintSettled = false
+		if not _imprintsHidden:
+			for imprint: Node3D in imprints:
+				if imprint.visible:
+					imprint.visible = false
+			_imprintsHidden = true
 		return
+	if time >= 189.0 and time <= 192.014 and _imprintSettled and time >= prevReflect:
+		return
+	_imprintsHidden = false
 	var prevT: float = 185.55
 	var p: Vector3 = level.routePosition(prevT)
 	var now: float = minf(time, 188.62)
+	var liftZ: float = 6.0 * smoothstep(192.014, 192.58, time)
 	var printed: int = 0
 	for i: int in range(imprints.size()):
 		var index: int = firstReflected + i
@@ -1271,7 +1306,8 @@ func updateImprint(time: float) -> void:
 		# Do not stretch mirror ribbon across F5 chasm between Island 5 and Island 6
 		var crossesF5: bool = (prevT < 186.918 and segEndT > 186.918) or level.inGap((prevT + segEndT) * 0.5)
 		if crossesF5:
-			mark.visible = false
+			if mark.visible:
+				mark.visible = false
 			p = q
 			prevT = segEndT
 			printed += 1
@@ -1286,22 +1322,28 @@ func updateImprint(time: float) -> void:
 		var a: Vector3 = ruledSheet.to_local(aWorld)
 		var b: Vector3 = ruledSheet.to_local(bWorld)
 		var d: Vector3 = b - a
-		mark.visible = d.length_squared() > 0.0001
-		if mark.visible:
-			mark.transform = Transform3D(Basis.looking_at(d, U).scaled_local(Vector3(1, 1, d.length())), (a + b) * 0.5 + U * 6.0 * smoothstep(192.014, 192.58, time))
+		var mVis: bool = d.length_squared() > 0.0001
+		if mark.visible != mVis:
+			mark.visible = mVis
+		if mVis:
+			mark.transform = Transform3D(Basis.looking_at(d, U).scaled_local(Vector3(1, 1, d.length())), (a + b) * 0.5 + U * liftZ)
 		p = q
 		prevT = segEndT
 		printed += 1
 		if end:
 			break
 	for i: int in range(printed, imprints.size()):
-		imprints[i].visible = false
+		if imprints[i].visible:
+			imprints[i].visible = false
+	_imprintSettled = time >= 189.0 and time <= 192.014
 
 func updateHeart(time: float) -> void:
 	if not ruledSheet.visible:
 		if heartCleared:
 			return
 		lastReflectTime = -1.0
+		_imprintSettled = false
+		_imprintsHidden = false
 		reflectedPositions.clear()
 		if freedomDoorRoot != null:
 			freedomDoorRoot.visible = false
@@ -1351,7 +1393,8 @@ func updateHeart(time: float) -> void:
 			var w7Fade: float = 1.0 - smoothstep(190.06, 190.48, time)
 			var w7Open: float = (1.0 - isl7RiseU) * w7Fade * 0.74
 			var show7: bool = time >= 186.58 and w7Open > 0.004
-			wRoot.visible = show7
+			if wRoot.visible != show7:
+				wRoot.visible = show7
 			if show7:
 				wRoot.position = wBase + Vector3(0.0, isl7YOff, 0.0)
 				wRoot.scale = Vector3(1.0, maxf(0.001, lerpf(0.38, 1.0, 1.0 - isl7RiseU)), 1.0)
@@ -1363,7 +1406,8 @@ func updateHeart(time: float) -> void:
 		else:
 			var w9Open: float = 0.0 if shattered else ((1.0 - isl9RiseU) * (0.58 + 0.42 * enclose9))
 			var show9: bool = time >= 189.26 and w9Open > 0.004 and not shattered
-			wRoot.visible = show9
+			if wRoot.visible != show9:
+				wRoot.visible = show9
 			if show9:
 				var glideInX: float = -float(side) * (0.28 * enclose9 + 0.06 * stage1 + 0.06 * stage2 + 0.08 * stage3)
 				var liftOutY: float = -5.8 * isl9RiseU
@@ -1380,27 +1424,28 @@ func updateHeart(time: float) -> void:
 	if freedomDoorRoot != null:
 		var doorPassFade: float = 1.0 - smoothstep(190.02, 190.38, time)
 		var doorVisible: bool = time >= 186.58 and doorPassFade > 0.005
-		freedomDoorRoot.visible = doorVisible
+		if freedomDoorRoot.visible != doorVisible:
+			freedomDoorRoot.visible = doorVisible
 		if doorVisible:
-			freedomDoorRoot.position = freedomDoorBasePos + Vector3(0.0, isl7YOff, 0.0)
-			freedomDoorRoot.rotation = Vector3.ZERO
-			freedomDoorRoot.scale = Vector3.ONE
+			if absf(isl7YOff - _lastDoorY) > 0.0001:
+				_lastDoorY = isl7YOff
+				freedomDoorRoot.position = freedomDoorBasePos + Vector3(0.0, isl7YOff, 0.0)
+				freedomDoorRoot.rotation = Vector3.ZERO
+				freedomDoorRoot.scale = Vector3.ONE
 			if freedomDoorMat != null:
-				if doorPassFade >= 0.998:
-					if freedomDoorMat.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
-						freedomDoorMat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-					freedomDoorMat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
-				else:
-					if freedomDoorMat.transparency != BaseMaterial3D.TRANSPARENCY_ALPHA:
-						freedomDoorMat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-					freedomDoorMat.albedo_color = Color(1.0, 1.0, 1.0, doorPassFade)
+				var clampedFade: float = 1.0 if doorPassFade >= 0.998 else doorPassFade
+				if absf(clampedFade - _lastDoorAlpha) > 0.0005:
+					_lastDoorAlpha = clampedFade
+					freedomDoorMat.albedo_color = Color(1.0, 1.0, 1.0, clampedFade)
 			var openU: float = smoothstep(188.40, 189.18, time)
 			var openEase: float = openU * openU * (3.0 - 2.0 * openU)
 			var swingRad: float = deg_to_rad(lerpf(18.0, 104.0, openEase))
-			if freedomDoorLeaf != null:
-				freedomDoorLeaf.rotation.y = swingRad
-			if freedomDoorRightLeaf != null:
-				freedomDoorRightLeaf.rotation.y = -swingRad
+			if absf(swingRad - _lastDoorSwing) > 0.0001:
+				_lastDoorSwing = swingRad
+				if freedomDoorLeaf != null:
+					freedomDoorLeaf.rotation.y = swingRad
+				if freedomDoorRightLeaf != null:
+					freedomDoorRightLeaf.rotation.y = -swingRad
 			for cIdx: int in range(freedomSentinelCrystals.size()):
 				var gemNode: Node3D = freedomSentinelCrystals[cIdx]
 				var cSide: float = -1.0 if cIdx == 0 else 1.0
@@ -1408,14 +1453,18 @@ func updateHeart(time: float) -> void:
 				gemNode.rotation.y = time * 1.45 * cSide
 			if freedomCurtainMat != null and freedomDoorCurtain != null:
 				var slitGlow: float = (1.0 - isl7RiseU) * (1.0 - smoothstep(188.45, 189.08, time)) * doorPassFade
-				freedomDoorCurtain.visible = slitGlow > 0.008
-				if freedomDoorCurtain.visible:
+				var curtainVis: bool = slitGlow > 0.008
+				if freedomDoorCurtain.visible != curtainVis:
+					freedomDoorCurtain.visible = curtainVis
+				if curtainVis:
 					freedomCurtainMat.set_shader_parameter(&"uOpen", slitGlow * 0.88)
 					freedomCurtainMat.set_shader_parameter(&"uSongTime", time)
 			if freedomCarpet != null and freedomCarpetMat != null:
 				var carpetGlow: float = (1.0 - isl7RiseU) * lerpf(0.28, 0.14, openEase) * (1.0 - smoothstep(189.20, 189.68, time)) * doorPassFade
-				freedomCarpet.visible = carpetGlow > 0.008
-				if freedomCarpet.visible:
+				var carpetVis: bool = carpetGlow > 0.008
+				if freedomCarpet.visible != carpetVis:
+					freedomCarpet.visible = carpetVis
+				if carpetVis:
 					freedomCarpetMat.set_shader_parameter(&"uOpen", carpetGlow)
 					freedomCarpetMat.set_shader_parameter(&"uSongTime", time)
 					freedomCarpet.scale = Vector3(lerpf(0.45, 1.0, openEase), 1.0, 1.0)
@@ -1423,10 +1472,11 @@ func updateHeart(time: float) -> void:
 	# #44A: Freedom Side-Wings synced strictly to Island 7
 	var wingDrift: float = smoothstep(188.90, 190.28, time)
 	var wingOut: float = smoothstep(190.15, 190.68, time)
+	var wVis: bool = time >= 186.60 and wingOut < 0.995
 	for fw: Dictionary in freedomSideWings:
 		var wView: Node3D = fw["node"] as Node3D
-		var wVis: bool = time >= 186.60 and wingOut < 0.995
-		wView.visible = wVis
+		if wView.visible != wVis:
+			wView.visible = wVis
 		if wVis:
 			var wSide: float = float(fw["side"])
 			var wBase: Vector3 = fw["base"] as Vector3
@@ -1442,11 +1492,12 @@ func updateHeart(time: float) -> void:
 	var cStep2: float = smoothstep(b1 - 0.04, b1 + 0.07, time)
 	var cStep3: float = smoothstep(b2 - 0.04, b2 + 0.07, time)
 	var clampStepNorm: float = (cStep1 + cStep2 + cStep3) / 3.0
+	var cVis: bool = clampIn > 0.005 and not shattered
 	for lc: Dictionary in loveCurbClamps:
 		var cNode: Node3D = lc["node"] as Node3D
 		var cGlow: Node3D = lc["glow"] as Node3D
-		var cVis: bool = clampIn > 0.005 and not shattered
-		cNode.visible = cVis
+		if cNode.visible != cVis:
+			cNode.visible = cVis
 		if cVis:
 			var cSide: float = float(lc["side"])
 			var cBase: Vector3 = lc["base"] as Vector3
@@ -1455,14 +1506,19 @@ func updateHeart(time: float) -> void:
 			cNode.position = cBase + Vector3(cSide * outOff, yOff, 0.0)
 			var pulseY: float = maxf(0.01, clampIn * (1.0 + 0.24 * beatFlash + 0.28 * crackStress))
 			cNode.scale = Vector3(1.0, pulseY, 1.0)
-			cGlow.visible = beatFlash > 0.03 or clampStepNorm > 0.15 or crackStress > 0.01
-			cGlow.scale = Vector3(1.0 + 0.45 * beatFlash + 0.55 * crackStress, 1.0 + 0.85 * beatFlash + 0.75 * crackStress, 1.0)
+			var glowVis: bool = beatFlash > 0.03 or clampStepNorm > 0.15 or crackStress > 0.01
+			if cGlow.visible != glowVis:
+				cGlow.visible = glowVis
+			if glowVis:
+				cGlow.scale = Vector3(1.0 + 0.45 * beatFlash + 0.55 * crackStress, 1.0 + 0.85 * beatFlash + 0.75 * crackStress, 1.0)
 
 	# #44C: Deterministic Explosive Glass Wall & Wing-Rail Shatter Debris (192.360s..194.25s, Demo scrubbable!)
 	var dtShat: float = time - HEART_SHATTER_TIME
 	var showDebris: bool = shattered and dtShat <= 1.88
+	var halfDtSq: float = 0.5 * dtShat * dtShat
 	if is_instance_valid(glassShatterMM):
-		glassShatterMM.visible = showDebris
+		if glassShatterMM.visible != showDebris:
+			glassShatterMM.visible = showDebris
 		if showDebris:
 			if glassShatterMat != null:
 				var coolG: float = smoothstep(0.0, 0.46, dtShat)
@@ -1473,17 +1529,21 @@ func updateHeart(time: float) -> void:
 				var gsh: Dictionary = glassShatterShards[gi]
 				var gLife: float = float(gsh["life"])
 				if dtShat >= gLife:
-					gmm.set_instance_transform(gi, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+					if _glassShardHidden[gi] == 0:
+						gmm.set_instance_transform(gi, HIDDEN_XFORM)
+						_glassShardHidden[gi] = 1
 					continue
+				_glassShardHidden[gi] = 0
 				var gOrig: Vector3 = gsh["origin"] as Vector3
 				var gVel: Vector3 = gsh["vel"] as Vector3
 				var gGrav: float = float(gsh["gravity"])
-				var gPos: Vector3 = gOrig + gVel * dtShat + Vector3(0.0, -0.5 * gGrav * dtShat * dtShat, 0.0)
+				var gPos: Vector3 = gOrig + gVel * dtShat + Vector3(0.0, -gGrav * halfDtSq, 0.0)
 				var gShrink: float = 1.0 - smoothstep(gLife * 0.44, gLife, dtShat)
 				var gRot: Basis = Basis.from_euler((gsh["rot0"] as Vector3) + (gsh["spin"] as Vector3) * dtShat) * Basis.from_scale((gsh["scale"] as Vector3) * maxf(0.001, gShrink))
 				gmm.set_instance_transform(gi, Transform3D(gRot, gPos))
 	if is_instance_valid(clampShatterMM):
-		clampShatterMM.visible = showDebris
+		if clampShatterMM.visible != showDebris:
+			clampShatterMM.visible = showDebris
 		if showDebris:
 			if clampShatterMat != null:
 				var coolC: float = smoothstep(0.0, 0.46, dtShat)
@@ -1494,12 +1554,15 @@ func updateHeart(time: float) -> void:
 				var csh: Dictionary = clampShatterShards[ci2]
 				var cLife: float = float(csh["life"])
 				if dtShat >= cLife:
-					cmm.set_instance_transform(ci2, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+					if _clampShardHidden[ci2] == 0:
+						cmm.set_instance_transform(ci2, HIDDEN_XFORM)
+						_clampShardHidden[ci2] = 1
 					continue
+				_clampShardHidden[ci2] = 0
 				var cOrig: Vector3 = csh["origin"] as Vector3
 				var cVel: Vector3 = csh["vel"] as Vector3
 				var cGrav: float = float(csh["gravity"])
-				var cPos: Vector3 = cOrig + cVel * dtShat + Vector3(0.0, -0.5 * cGrav * dtShat * dtShat, 0.0)
+				var cPos: Vector3 = cOrig + cVel * dtShat + Vector3(0.0, -cGrav * halfDtSq, 0.0)
 				var cShrink: float = 1.0 - smoothstep(cLife * 0.44, cLife, dtShat)
 				var cRot: Basis = Basis.from_euler((csh["rot0"] as Vector3) + (csh["spin"] as Vector3) * dtShat) * Basis.from_scale((csh["scale"] as Vector3) * maxf(0.001, cShrink))
 				cmm.set_instance_transform(ci2, Transform3D(cRot, cPos))
@@ -1679,17 +1742,24 @@ func updateLastWalk(time: float) -> void:
 
 func updateWorld(time: float) -> void:
 	var initOrJump: bool = prevUpdateTime < -99.0 or absf(time - prevUpdateTime) > 0.5
+	if time < 99.8 and not initOrJump and _idleBeforeCh5:
+		prevUpdateTime = time
+		return
 	for cut: Dictionary in cuts:
 		var g: Node3D = cut["section"]
-		g.visible = time > cut["start"] and time < cut["end"]
-		if not g.visible:
+		var cutVis: bool = time > float(cut["start"]) and time < float(cut["end"])
+		if g.visible != cutVis:
+			g.visible = cutVis
+		if not cutVis:
 			continue
 		if cut.has("erase"):
 			var image: Node3D = g.get_child(-1) as Node3D
 			var onset: float = cut["erase"]
 			var shrink: float = smoothstep(onset, onset + 0.58, time)
 			image.scale = Vector3.ONE * maxf(0.001, 1.0 - shrink)
-			image.visible = shrink < 1.0
+			var imgVis: bool = shrink < 1.0
+			if image.visible != imgVis:
+				image.visible = imgVis
 	var inEcho: bool = (time >= 103.4 and time <= 113.1) or (time >= 169.6 and time <= 173.4) or (time >= 187.0 and time <= 191.2)
 	if inEcho or echo.visible or initOrJump:
 		updateEcho(time)
@@ -1702,9 +1772,12 @@ func updateWorld(time: float) -> void:
 		for i: int in range(presses.size()):
 			var d: float = time - chantTimes[i]
 			var lift: float = 1.0 - smoothstep(-0.14, 0.045, d) + smoothstep(0.08, 0.41, d)
-			presses[i].position.y = lift * (1.28 - 1.12 * smoothstep(6.0, 12.0, float(i)))
-			var stop: float = 157.27 + 0.096*i
-			presses[i].position.y -= 2.55*smoothstep(stop,stop+0.35,time)
+			var targetY: float = lift * (1.28 - 1.12 * smoothstep(6.0, 12.0, float(i)))
+			var stop: float = 157.27 + 0.096 * i
+			targetY -= 2.55 * smoothstep(stop, stop + 0.35, time)
+			if absf(targetY - _pressLastY[i]) > 0.00001:
+				_pressLastY[i] = targetY
+				presses[i].position.y = targetY
 	var inTracesNow: bool = (time >= 108.5 and time <= 114.5) or (time >= 187.2 and time <= 189.8)
 	var inTracesPrev: bool = (prevUpdateTime >= 108.5 and prevUpdateTime <= 114.5) or (prevUpdateTime >= 187.2 and prevUpdateTime <= 189.8)
 	if inTracesNow or inTracesPrev or initOrJump:
@@ -1717,4 +1790,5 @@ func updateWorld(time: float) -> void:
 	updateHeart(time)
 	if time >= 189.0 or prevUpdateTime >= 189.0 or initOrJump:
 		updateLastWalk(time)
+	_idleBeforeCh5 = time < 99.8
 	prevUpdateTime = time

@@ -23,6 +23,15 @@ const MATH_TEXT_DEPTH: float = 0.045
 const MATH_COLLIDER_HEIGHT: float = 0.56
 const LOVE_BEATS: PackedFloat64Array = [191.495, 191.723, 192.014]
 const MATH_FONT: Font = preload("res://#Template/[Resources]/CaviarDreams.TTF")
+const HIDDEN_SHARD_TRANSFORM: Transform3D = Transform3D(
+	Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)),
+	Vector3(0.0, -500.0, 0.0)
+)
+
+static var _cachedFlatMathShader: Shader = null
+static var _cachedIslandShader: Shader = null
+static var _cachedShardShader: Shader = null
+static var _cachedScrollRollShader: Shader = null
 
 var level: Node3D
 var road: Node3D
@@ -57,6 +66,10 @@ var cachedArch1: Node3D
 var cachedDiamond10Meshes: Array = []
 var bakedTextCapture: Dictionary = {}
 var _flatColFaces: PackedVector3Array = PackedVector3Array()
+var _shardWasHidden: PackedByteArray = PackedByteArray()
+var _islandVisFlags: PackedByteArray = PackedByteArray()
+var _islandYOffsets: PackedFloat32Array = PackedFloat32Array()
+var _lastTab90Stamp: float = -1.0
 
 func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	name = "AloneArchipelagoStage"
@@ -69,6 +82,10 @@ func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 	floatingShards.clear()
 	convergingShards.clear()
 	astralRings.clear()
+	_shardWasHidden.clear()
+	_islandVisFlags.clear()
+	_islandYOffsets.clear()
+	_lastTab90Stamp = -1.0
 	boundPropsCached = false
 	cachedTab90 = null
 	cachedLbl90 = null
@@ -242,6 +259,9 @@ func build(ownerLevel: Node3D, ownerRoad: Node3D) -> void:
 			"scrollRollMat": scrollRollMat,
 			"mathMats": sheetMathMats,
 			"lastRevealA": 9999.0,
+			"lastScrollFrontA": 9999.0,
+			"lastScrollRCur": 0.0,
+			"lastScrollActive": false,
 			"start": t0,
 			"end": t1,
 			"landTime": landT,
@@ -853,6 +873,7 @@ func buildConvergingWingShards(deckY: float) -> void:
 				"index": wi,
 				"start": 180.65 + float(wi) * 0.14,
 				"lock": 181.70 + float(wi) * 0.10,
+				"tiltBasis": Basis(Vector3.RIGHT, deg_to_rad(14.0 * sF)),
 			})
 
 func buildAstralHorizonRings() -> void:
@@ -887,6 +908,8 @@ func buildAstralHorizonRings() -> void:
 		})
 
 func createFlatMathObstacleShader() -> Shader:
+	if _cachedFlatMathShader != null:
+		return _cachedFlatMathShader
 	# 0-texture spatial ink-relief shader for flat-laid curves & equations on cream Draft Paper Sheets 1-6 (NO fog_disabled -> Wave 7 fog compliant!).
 	# Supports scroll-synchronized ink reveal (uRevealFrontA strictly trails behind the rolling scroll cylinder -> ZERO scroll-vs-ink clipping!).
 	var sh: Shader = Shader.new()
@@ -936,7 +959,8 @@ void fragment() {
 	EMISSION = col * mix(0.08, 0.06, uIsText);
 }
 """
-	return sh
+	_cachedFlatMathShader = sh
+	return _cachedFlatMathShader
 
 func initFlatMathMaterials() -> void:
 	flatMathShader = createFlatMathObstacleShader()
@@ -1850,7 +1874,10 @@ func finalizeSatelliteShards() -> void:
 	mm.use_colors = true
 	mm.mesh = buildCrystalPrismMesh(0.55, 0.55, 1.0)
 	mm.instance_count = floatingShards.size()
+	_shardWasHidden.resize(floatingShards.size())
+	_shardWasHidden.fill(1)
 	for i: int in range(floatingShards.size()):
+		mm.set_instance_transform(i, HIDDEN_SHARD_TRANSFORM)
 		mm.set_instance_color(i, floatingShards[i]["color"] as Color)
 	shardMultiMesh = MultiMeshInstance3D.new()
 	shardMultiMesh.name = "AloneSatelliteShardsMM"
@@ -1859,6 +1886,7 @@ func finalizeSatelliteShards() -> void:
 	shardMultiMesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shardMultiMesh.visibility_range_end = 210.0
 	shardMultiMesh.custom_aabb = AABB(Vector3(-4000.0, -200.0, -4000.0), Vector3(8000.0, 400.0, 8000.0))
+	shardMultiMesh.visible = false
 	add_child(shardMultiMesh)
 
 func buildCrystalPrismMesh(rx: float, rz: float, halfH: float, tint: Color = Color.WHITE) -> ArrayMesh:
@@ -1945,26 +1973,32 @@ func computeScrollState(entry: Dictionary, time: float) -> Dictionary:
 	return {"sheetVis": true, "rollVis": false, "active": false, "u": 1.0, "frontA": 9999.0, "rCur": 0.0, "remFrac": 0.0, "revealA": 9999.0}
 
 func ensureBoundPropsCached() -> void:
-	if boundPropsCached:
+	if boundPropsCached or not is_instance_valid(level):
 		return
-	if is_instance_valid(level):
+	var levelRoad: Node = level.get("road") as Node
+	if not is_instance_valid(levelRoad):
+		levelRoad = level.get_node_or_null("Road")
+	if is_instance_valid(levelRoad):
 		if not is_instance_valid(cachedTab90):
-			cachedTab90 = level.find_child("MilestoneTab_90", true, false) as Node3D
+			cachedTab90 = levelRoad.get_node_or_null("MilestoneTab_90") as Node3D
 			if is_instance_valid(cachedTab90):
 				origTab90Transform = cachedTab90.transform
 		if not is_instance_valid(cachedLbl90):
-			cachedLbl90 = level.find_child("PercentageLabel_90", true, false) as Node3D
+			cachedLbl90 = levelRoad.get_node_or_null("PercentageLabel_90") as Node3D
 			if is_instance_valid(cachedLbl90):
 				origLbl90Transform = cachedLbl90.transform
-		if not is_instance_valid(cachedArch0):
-			cachedArch0 = level.find_child("CrystalCathedralArch0", true, false) as Node3D
-		if not is_instance_valid(cachedArch1):
-			cachedArch1 = level.find_child("CrystalCathedralArch1", true, false) as Node3D
 		if cachedDiamond10Meshes.is_empty():
-			var d10: Node3D = level.find_child("Diamond10", true, false) as Node3D
+			var d10: Node3D = levelRoad.get_node_or_null("Diamond10") as Node3D
 			if is_instance_valid(d10):
 				for ch: Node in d10.find_children("*", "MeshInstance3D", true, false):
 					cachedDiamond10Meshes.append(ch as Node3D)
+	var storyNode: Node = level.get("mvStory") as Node
+	var sanctuary: Node = storyNode.get_node_or_null("CrystalLoveSanctuary") if is_instance_valid(storyNode) else null
+	if is_instance_valid(sanctuary):
+		if not is_instance_valid(cachedArch0):
+			cachedArch0 = sanctuary.get_node_or_null("CrystalCathedralArch0") as Node3D
+		if not is_instance_valid(cachedArch1):
+			cachedArch1 = sanctuary.get_node_or_null("CrystalCathedralArch1") as Node3D
 	if (
 		is_instance_valid(cachedTab90)
 		and is_instance_valid(cachedLbl90)
@@ -1980,29 +2014,37 @@ func syncScrollBoundProps(time: float, revealA0: float) -> void:
 	# MilestoneTab_90 & PercentageLabel_90 (center a=84.84, max extent a<=86.25 -> hidden until scroll clears 86.40m!)
 	if is_instance_valid(cachedTab90) and is_instance_valid(cachedLbl90):
 		var show90: bool = (revealA0 >= 86.40) and not retireProps and time >= 171.5
-		cachedTab90.visible = show90
-		cachedLbl90.visible = show90
+		if cachedTab90.visible != show90:
+			cachedTab90.visible = show90
+		if cachedLbl90.visible != show90:
+			cachedLbl90.visible = show90
 		if show90:
 			var stamp: float = 1.0 if revealA0 > 9000.0 else smoothstep(86.40, 88.80, revealA0)
-			if stamp >= 0.999:
-				cachedTab90.transform = origTab90Transform
-				cachedLbl90.transform = origLbl90Transform
-			else:
-				var scXY: float = lerpf(0.86, 1.0, stamp)
-				var scZ: float = lerpf(0.05, 1.0, stamp)
-				cachedTab90.transform = Transform3D(origTab90Transform.basis * Basis.from_scale(Vector3(scXY, scXY, scZ)), origTab90Transform.origin)
-				cachedLbl90.transform = Transform3D(origLbl90Transform.basis * Basis.from_scale(Vector3(scXY, scXY, scZ)), origLbl90Transform.origin)
+			if absf(stamp - _lastTab90Stamp) > 0.0001:
+				_lastTab90Stamp = stamp
+				if stamp >= 0.999:
+					cachedTab90.transform = origTab90Transform
+					cachedLbl90.transform = origLbl90Transform
+				else:
+					var scXY: float = lerpf(0.86, 1.0, stamp)
+					var scZ: float = lerpf(0.05, 1.0, stamp)
+					var tb: Basis = origTab90Transform.basis
+					var lb: Basis = origLbl90Transform.basis
+					cachedTab90.transform = Transform3D(Basis(tb.x * scXY, tb.y * scXY, tb.z * scZ), origTab90Transform.origin)
+					cachedLbl90.transform = Transform3D(Basis(lb.x * scXY, lb.y * scXY, lb.z * scZ), origLbl90Transform.origin)
 	# CrystalCathedralArch0 (pillars at a = 91.08m -> hidden until scroll clears 91.60m!)
 	if is_instance_valid(cachedArch0):
 		if revealA0 < 91.60:
-			cachedArch0.visible = false
+			if cachedArch0.visible:
+				cachedArch0.visible = false
 		elif cachedArch0.visible and revealA0 < 9000.0:
 			var a0Pop: float = smoothstep(91.60, 94.80, revealA0)
 			cachedArch0.scale.y *= maxf(0.02, a0Pop)
 	# CrystalCathedralArch1 (pillars at a = 105.63m -> hidden until scroll clears 106.15m!)
 	if is_instance_valid(cachedArch1):
 		if revealA0 < 106.15:
-			cachedArch1.visible = false
+			if cachedArch1.visible:
+				cachedArch1.visible = false
 		elif cachedArch1.visible and revealA0 < 9000.0:
 			var a1Pop: float = smoothstep(106.15, 109.40, revealA0)
 			cachedArch1.scale.y *= maxf(0.02, a1Pop)
@@ -2011,7 +2053,9 @@ func syncScrollBoundProps(time: float, revealA0: float) -> void:
 		var showDia: bool = (revealA0 >= 103.20) or time < 171.5
 		for dmVar: Variant in cachedDiamond10Meshes:
 			if is_instance_valid(dmVar):
-				(dmVar as Node3D).visible = showDia
+				var dmNode: Node3D = dmVar as Node3D
+				if dmNode.visible != showDia:
+					dmNode.visible = showDia
 
 func updateWorld(time: float, beat: float) -> void:
 	lastTime = time
@@ -2038,18 +2082,18 @@ func updateWorld(time: float, beat: float) -> void:
 		1.0
 	)
 
-	var islandVisFlags: Array[bool] = []
-	var islandYOffsets: Array[float] = []
-	islandVisFlags.resize(islands.size())
-	islandYOffsets.resize(islands.size())
+	var islandCount: int = islands.size()
+	if _islandVisFlags.size() != islandCount:
+		_islandVisFlags.resize(islandCount)
+		_islandYOffsets.resize(islandCount)
 	var revealA0: float = 9999.0
 
-	for idx: int in range(islands.size()):
+	for idx: int in range(islandCount):
 		var entry: Dictionary = islands[idx]
 		var view: MeshInstance3D = entry["view"] as MeshInstance3D
 		if not is_instance_valid(view):
-			islandVisFlags[idx] = false
-			islandYOffsets[idx] = 0.0
+			_islandVisFlags[idx] = 0
+			_islandYOffsets[idx] = 0.0
 			continue
 		var anchor: Vector3 = entry["anchor"] as Vector3
 		var mode: String = str(entry["mode"])
@@ -2099,13 +2143,18 @@ func updateWorld(time: float, beat: float) -> void:
 			if sheetVis:
 				var passGlowS: float = smoothstep(landT - 0.18, landT + 0.04, time) * (1.0 - smoothstep(exitT + 0.08, exitT + 0.42, time))
 				mat.set_shader_parameter(&"uSongTime", time)
-				mat.set_shader_parameter(&"uLockFlash", 0.0)
 				mat.set_shader_parameter(&"uPassGlow", passGlowS)
 				mat.set_shader_parameter(&"uBeatPulse", beat)
 				mat.set_shader_parameter(&"uLoveFlash", loveFlash)
-				mat.set_shader_parameter(&"uScrollClipA", frontA)
-				mat.set_shader_parameter(&"uScrollRollR", rCur)
-				mat.set_shader_parameter(&"uScrollActive", 1.0 if scrollActive else 0.0)
+				if absf(frontA - float(entry["lastScrollFrontA"])) > 0.0001:
+					mat.set_shader_parameter(&"uScrollClipA", frontA)
+					entry["lastScrollFrontA"] = frontA
+				if absf(rCur - float(entry["lastScrollRCur"])) > 0.0001:
+					mat.set_shader_parameter(&"uScrollRollR", rCur)
+					entry["lastScrollRCur"] = rCur
+				if scrollActive != bool(entry["lastScrollActive"]):
+					mat.set_shader_parameter(&"uScrollActive", 1.0 if scrollActive else 0.0)
+					entry["lastScrollActive"] = scrollActive
 
 			var lastRevealA: float = float(entry["lastRevealA"])
 			if absf(revealA - lastRevealA) > 0.001:
@@ -2116,7 +2165,8 @@ func updateWorld(time: float, beat: float) -> void:
 			var rollView: MeshInstance3D = entry["scrollRollView"] as MeshInstance3D
 			var rollMat: ShaderMaterial = entry["scrollRollMat"] as ShaderMaterial
 			if is_instance_valid(rollView):
-				rollView.visible = rollVis
+				if rollView.visible != rollVis:
+					rollView.visible = rollVis
 				if rollVis:
 					var sheetOrigin: Vector3 = entry["sheetOriginPt"] as Vector3
 					var deckYVal: float = float(entry["deckY"])
@@ -2125,13 +2175,13 @@ func updateWorld(time: float, beat: float) -> void:
 					var rMaxVal: float = float(entry["scrollRMax"])
 					var rollAngle: float = maxf(0.0, frontA - aStartVal) / maxf(0.22, rMaxVal * 0.72)
 					var rollPos: Vector3 = Vector3(sheetOrigin.x, deckYVal + rCur + 0.012, sheetOrigin.z) + ALONG * frontA
-					var rollBasis: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, -rollAngle) * Basis.from_scale(Vector3(halfWVal, rCur, rCur))
-					rollView.transform = Transform3D(rollBasis, rollPos)
+					var rb: Basis = ROAD_BASIS * Basis(Vector3.RIGHT, -rollAngle)
+					rollView.transform = Transform3D(Basis(rb.x * halfWVal, rb.y * rCur, rb.z * rCur), rollPos)
 					rollMat.set_shader_parameter(&"uRollRadius", rCur)
 					rollMat.set_shader_parameter(&"uRemFrac", remFrac)
 
-			islandVisFlags[idx] = sheetVis
-			islandYOffsets[idx] = yOffScroll
+			_islandVisFlags[idx] = 1 if sheetVis else 0
+			_islandYOffsets[idx] = yOffScroll
 			continue
 
 		var riseU: float = 0.0
@@ -2181,13 +2231,13 @@ func updateWorld(time: float, beat: float) -> void:
 			else:
 				var b: Basis = roadEulerBasis(pitchX, yawY, rollZ)
 				if absf(scaleVal - 1.0) > 0.0001:
-					b = b * Basis.from_scale(Vector3.ONE * scaleVal)
+					b = Basis(b.x * scaleVal, b.y * scaleVal, b.z * scaleVal)
 				view.transform = Transform3D(b, anchor + Vector3(0.0, yOff, 0.0))
 			entry["lastKey"] = stateKey
 			entry["lastVis"] = vis
 
-		islandVisFlags[idx] = vis
-		islandYOffsets[idx] = yOff
+		_islandVisFlags[idx] = 1 if vis else 0
+		_islandYOffsets[idx] = yOff
 
 		if vis:
 			var lockFlash: float = 0.0 if mode == "static" else exp(-pow((time - lockT) / 0.16, 2.0)) * (1.0 - riseU)
@@ -2201,16 +2251,18 @@ func updateWorld(time: float, beat: float) -> void:
 	syncScrollBoundProps(time, revealA0)
 
 	# Update Island 4's 8 converging wing shards
+	var wRetire: float = smoothstep(194.50, 196.20, time)
+	var wRetireVis: bool = wRetire < 0.995
 	for ws: Dictionary in convergingShards:
 		var wView: MeshInstance3D = ws["view"] as MeshInstance3D
 		if not is_instance_valid(wView):
 			continue
 		var sStart: float = float(ws["start"])
-		var sLock: float = float(ws["lock"])
-		var wRetire: float = smoothstep(194.50, 196.20, time)
-		var wVis: bool = time >= sStart - 0.05 and wRetire < 0.995
-		wView.visible = wVis
+		var wVis: bool = time >= sStart - 0.05 and wRetireVis
+		if wView.visible != wVis:
+			wView.visible = wVis
 		if wVis:
+			var sLock: float = float(ws["lock"])
 			var p: float = clampf((time - sStart) / maxf(0.01, sLock - sStart), 0.0, 1.0)
 			var rem: float = 1.0 - p
 			var easeOut: float = 1.0 - rem * rem * rem
@@ -2219,9 +2271,9 @@ func updateWorld(time: float, beat: float) -> void:
 			var home: Vector3 = ws["home"] as Vector3
 			var hoverY: float = 0.16 * sin(time * 2.1 + float(wIdx) * 1.1 + sideF) * easeOut
 			var pos: Vector3 = home + SIDE * (sideF * 5.2 * (1.0 - easeOut)) + Vector3.UP * (-2.6 * (1.0 - easeOut) + hoverY - 4.2 * wRetire)
-			var rot: Basis = Basis(Vector3.UP, time * 0.55 * sideF + float(wIdx) * 0.7) * Basis(Vector3.RIGHT, deg_to_rad(14.0 * sideF))
+			var rot: Basis = Basis(Vector3.UP, time * 0.55 * sideF + float(wIdx) * 0.7) * (ws["tiltBasis"] as Basis)
 			var sc: float = maxf(0.01, lerpf(0.25, 1.0, easeOut) * (1.0 - wRetire))
-			wView.transform = Transform3D(rot * Basis.from_scale(Vector3.ONE * sc), pos)
+			wView.transform = Transform3D(Basis(rot.x * sc, rot.y * sc, rot.z * sc), pos)
 
 	# Update serene celestial astral rings (replacing PASSWORD text placard)
 	for ar: Dictionary in astralRings:
@@ -2229,37 +2281,56 @@ func updateWorld(time: float, beat: float) -> void:
 		if not is_instance_valid(rView):
 			continue
 		var rT: float = float(ar["t"])
-		var rIn: float = smoothstep(rT - 3.6, rT - 1.6, time)
-		var rOut: float = smoothstep(rT + 2.8, rT + 5.2, time)
-		var rAmt: float = rIn * (1.0 - rOut)
-		rView.visible = rAmt > 0.005
-		if rView.visible:
+		var rVis: bool = false
+		var rIn: float = 0.0
+		var rOut: float = 0.0
+		if time > rT - 3.6 and time < rT + 5.2:
+			rIn = smoothstep(rT - 3.6, rT - 1.6, time)
+			rOut = smoothstep(rT + 2.8, rT + 5.2, time)
+			rVis = (rIn * (1.0 - rOut)) > 0.005
+		if rView.visible != rVis:
+			rView.visible = rVis
+		if rVis:
 			var rBase: Vector3 = ar["base"] as Vector3
 			var bob: float = 0.24 * sin(time * 1.35 + rT)
 			var rBasis: Basis = ROAD_BASIS * Basis.from_euler(Vector3(float(ar["tiltX"]), float(ar["spin"]) * time, float(ar["tiltZ"])))
-			rView.transform = Transform3D(rBasis * Basis.from_scale(Vector3.ONE * maxf(0.01, lerpf(0.35, 1.0, rIn) * (1.0 - rOut * 0.45))), rBase + Vector3.UP * (bob - 1.8 * (1.0 - rIn)))
+			var rSc: float = maxf(0.01, lerpf(0.35, 1.0, rIn) * (1.0 - rOut * 0.45))
+			rView.transform = Transform3D(Basis(rBasis.x * rSc, rBasis.y * rSc, rBasis.z * rSc), Vector3(rBase.x, rBase.y + bob - 1.8 * (1.0 - rIn), rBase.z))
 
 	# Update floating satellite micro-shards MultiMesh
 	if is_instance_valid(shardMultiMesh) and not floatingShards.is_empty():
 		var mm: MultiMesh = shardMultiMesh.multimesh
-		for si: int in range(floatingShards.size()):
+		var shardCount: int = floatingShards.size()
+		if _shardWasHidden.size() != shardCount:
+			_shardWasHidden.resize(shardCount)
+			_shardWasHidden.fill(0)
+		var anyShardVis: bool = false
+		for si: int in range(shardCount):
 			var sh: Dictionary = floatingShards[si]
 			var iIdx: int = int(sh["islandIdx"])
-			var iVis: bool = iIdx < islandVisFlags.size() and islandVisFlags[iIdx]
-			if iIdx == 0 and float(sh.get("aPos", 0.0)) > revealA0:
+			var iVis: bool = iIdx < _islandVisFlags.size() and _islandVisFlags[iIdx] != 0
+			if iIdx == 0 and float(sh["aPos"]) > revealA0:
 				iVis = false
 			if not iVis:
-				mm.set_instance_transform(si, Transform3D(Basis.from_scale(Vector3(0.0001, 0.0001, 0.0001)), Vector3(0.0, -500.0, 0.0)))
+				if _shardWasHidden[si] == 0:
+					mm.set_instance_transform(si, HIDDEN_SHARD_TRANSFORM)
+					_shardWasHidden[si] = 1
 				continue
-			var yFollow: float = islandYOffsets[iIdx] * 0.85
+			_shardWasHidden[si] = 0
+			anyShardVis = true
+			var yFollow: float = _islandYOffsets[iIdx] * 0.85
 			var phase: float = float(sh["phase"])
 			var bobS: float = 0.22 * sin(time * 1.8 + phase)
 			var baseP: Vector3 = sh["basePos"] as Vector3
 			var scVec: Vector3 = sh["scale"] as Vector3
 			var rotB: Basis = Basis(Vector3.UP, time * float(sh["spinRate"]) + phase) * Basis(Vector3.RIGHT, 0.22 * sin(time * 0.9 + phase))
-			mm.set_instance_transform(si, Transform3D(rotB * Basis.from_scale(scVec), baseP + Vector3(0.0, yFollow + bobS, 0.0)))
+			mm.set_instance_transform(si, Transform3D(Basis(rotB.x * scVec.x, rotB.y * scVec.y, rotB.z * scVec.z), Vector3(baseP.x, baseP.y + yFollow + bobS, baseP.z)))
+		if shardMultiMesh.visible != anyShardVis:
+			shardMultiMesh.visible = anyShardVis
 
 func createIslandShader() -> Shader:
+	if _cachedIslandShader != null:
+		return _cachedIslandShader
 	var shader: Shader = Shader.new()
 	shader.code = """
 shader_type spatial;
@@ -2590,11 +2661,13 @@ void fragment() {
 	}
 }
 """
-	return shader
+	_cachedIslandShader = shader
+	return _cachedIslandShader
 
 func createShardMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
+	if _cachedShardShader == null:
+		var sh: Shader = Shader.new()
+		sh.code = """
 shader_type spatial;
 render_mode cull_back;
 
@@ -2615,30 +2688,19 @@ void fragment() {
 	EMISSION = col * 0.48;
 }
 """
+		_cachedShardShader = sh
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = _cachedShardShader
 	return mat
 
 func createAstralRingMaterial() -> ShaderMaterial:
-	var sh: Shader = Shader.new()
-	sh.code = """
-shader_type spatial;
-render_mode cull_disabled, blend_add, depth_draw_never, unshaded, fog_disabled;
-
-varying vec3 vCol;
-
-void vertex() {
-	vCol = COLOR.rgb;
-}
-
-void fragment() {
-	float distFade = 1.0 - smoothstep(46.0, 86.0, length(VERTEX));
-	ALBEDO = vCol * 0.62 * distFade;
-	ALPHA = 0.38 * distFade;
-}
-"""
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = WEMRuntimeCache.getSharedAddFadeShader()
+	mat.set_shader_parameter(&"uColorMul", 0.62)
+	mat.set_shader_parameter(&"uAlphaMul", 0.38)
+	mat.set_shader_parameter(&"uAlphaMax", 1.0)
+	mat.set_shader_parameter(&"uFadeStart", 46.0)
+	mat.set_shader_parameter(&"uFadeEnd", 86.0)
 	return mat
 
 func buildScrollRollMesh() -> ArrayMesh:
@@ -2691,6 +2753,8 @@ func buildScrollRollMesh() -> ArrayMesh:
 	return st.commit()
 
 func createScrollRollShader() -> Shader:
+	if _cachedScrollRollShader != null:
+		return _cachedScrollRollShader
 	# 0-texture spatial shader for rolling ruled parchment scroll cylinder + Archimedean spiral end caps (Wave 7 fog compliant, NO fog_disabled!).
 	var sh: Shader = Shader.new()
 	sh.code = """
@@ -2756,4 +2820,5 @@ void fragment() {
 	}
 }
 """
-	return sh
+	_cachedScrollRollShader = sh
+	return _cachedScrollRollShader
